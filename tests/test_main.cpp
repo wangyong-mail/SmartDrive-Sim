@@ -4,7 +4,7 @@
 //       或直接执行 build/Release/smartdrive_tests.exe
 //
 // 覆盖范围（与 tests_env / mobil_selftest 分工）：
-//   * 本文件：IDM 公式、MOBIL 两条准则的决策结果、Road 增删与 ego 标记、
+//   * 本文件：IDM 公式、两套驾驶风格参数对比、MOBIL 两条准则的决策结果、Road 增删与 ego 标记、
 //             场景工厂、到达事件、换道影子索引与冷却、多场景仿真的整体不变量
 //   * tests_env：Lane / Road / Scenario 的模块级细节（75 + 12 项）
 //   * tests/mobil_selftest：MOBIL 四组参数扫描场景
@@ -104,6 +104,92 @@ static void testFollowingConverges() {
             CHECK(gap > 15.0 && gap < 45.0); // 稳定在 s0 + v·T 附近（实测约 25.3 m）
         }
     }
+}
+
+// ---------------- 用例 3b：两套驾驶风格参数对比 ----------------
+// issue #24 给的场景是 30 m 间距。实测 30 m 时激进版最小加速度约 -7.39 m/s²，
+// 还没触及 bMax=12，两车差异主要来自 T/s0，不能验证“bMax 越大刹车越狠”。
+// 因此分两组跑：
+//   1) 30 m：验证 issue 原始场景下“保守跟得更远”；
+//   2) 24 m：让两套 bMax 都真正生效，验证“保守刹车更轻（最小加速度更高）”。
+struct IdmStyleRun {
+    double minAccel = 1e9;
+    double minGap = 1e9;
+    bool consistent = true;
+    bool negativeSpeed = false;
+};
+
+static IdmStyleRun runIdmStyle(const IDMParams& params, double initialGap) {
+    Simulation sim(3000.0, 1, 3.5);
+    sim.idmParams = params;
+    const double egoX = 10.0;
+    const int egoId = sim.road.addVehicle(0, egoX, 20.0, 30.0);
+    sim.road.addVehicle(0, egoX + initialGap + 4.5, 12.0, 12.0);
+
+    IdmStyleRun r;
+    for (int s = 0; s < 300; ++s) {          // 300 步 × 0.2 s = 60 s
+        sim.step(s * sim.dt);
+        if (!sim.road.verifyIndexConsistency()) r.consistent = false;
+
+        for (const auto& kv : sim.road.vehicles) {
+            if (kv.second.v < 0.0) r.negativeSpeed = true;
+        }
+
+        const Vehicle* ego = sim.road.get(egoId);
+        if (ego == nullptr) break;
+        r.minAccel = std::min(r.minAccel, ego->a);
+
+        const Vehicle* lead = sim.road.leader(*ego);
+        if (lead != nullptr) {
+            r.minGap = std::min(r.minGap, lead->rearX() - ego->x);
+        }
+    }
+    return r;
+}
+
+static void testIdmDrivingStyles() {
+    const IdmStyleRun cons30 = runIdmStyle(idmConservative(), 30.0);
+    const IdmStyleRun aggr30 = runIdmStyle(idmAggressive(), 30.0);
+    CHECK(cons30.consistent && aggr30.consistent);
+    CHECK(!cons30.negativeSpeed && !aggr30.negativeSpeed);
+    CHECK(cons30.minGap > aggr30.minGap);    // 保守跟得更远
+    CHECK(cons30.minGap > 0.0 && aggr30.minGap > 0.0);
+    // 30m 下有符号 minA 受 bMax 截断影响：保守 -8.000、激进 -7.395。
+    // 这里比较制动幅值，证明保守刹车更重；有符号“保守更轻”放到 24m。
+    CHECK(std::abs(cons30.minAccel) > std::abs(aggr30.minAccel));
+
+    const IdmStyleRun cons24 = runIdmStyle(idmConservative(), 24.0);
+    const IdmStyleRun aggr24 = runIdmStyle(idmAggressive(), 24.0);
+    CHECK(cons24.consistent && aggr24.consistent);
+    CHECK(!cons24.negativeSpeed && !aggr24.negativeSpeed);
+    CHECK(cons24.minAccel > aggr24.minAccel);   // 保守刹车更轻
+    CHECK(cons24.minGap > aggr24.minGap);       // 保守跟得更远
+    CHECK_NEAR(cons24.minAccel, -idmConservative().bMax, 1e-9);  // 两套 bMax 都生效
+    CHECK_NEAR(aggr24.minAccel, -idmAggressive().bMax, 1e-9);
+
+    std::printf("  [style 30m: gap + brake mag] cons minA=%.3f gap=%.3f | aggr minA=%.3f gap=%.3f\n",
+                cons30.minAccel, cons30.minGap, aggr30.minAccel, aggr30.minGap);
+    std::printf("  [style 24m: bMax binds] cons minA=%.3f gap=%.3f | aggr minA=%.3f gap=%.3f\n",
+                cons24.minAccel, cons24.minGap, aggr24.minAccel, aggr24.minGap);
+}
+
+// ---------------- 用例 3c：紧急制动上限必须由 bMax 参数化 ----------------
+// 重叠/极小间距走兜底分支，返回值应恰好是 -|bMax|，而不是写死的 -12。
+static void testIdmBrakingCapParameter() {
+    Vehicle ego(0, 0, 0.0, 20.0, 30.0);
+    Vehicle leader(1, 0, 0.0, 12.0, 12.0);   // 车尾 -4.5，与 ego 重叠
+
+    IDMParams p;
+    p.bMax = 7.5;
+    CHECK_NEAR(IDM::acceleration(ego, &leader, p), -7.5, 1e-9);
+
+    p.bMax = -7.5;                            // 负值按幅值处理，不能变成加速
+    CHECK_NEAR(IDM::acceleration(ego, &leader, p), -7.5, 1e-9);
+
+    IDMParams slow;
+    slow.bMax = 3.0;
+    Vehicle fast(2, 0, 0.0, 60.0, 30.0);      // 自由流超速，同样受 bMax 约束
+    CHECK_NEAR(IDM::acceleration(fast, nullptr, slow), -3.0, 1e-9);
 }
 
 // ---------------- 用例 4：MOBIL 目标车道空 -> 应该换道 ----------------
@@ -363,6 +449,8 @@ int main() {
     testIdmFreeRoad();
     testIdmBrakesForSlowLeader();
     testFollowingConverges();
+    testIdmDrivingStyles();
+    testIdmBrakingCapParameter();
     testMobilChangesWhenSafe();
     testMobilRejectsUnsafe();
     testMobilRejectsBsafeViolation();
