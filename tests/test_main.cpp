@@ -154,6 +154,9 @@ static void testIdmDrivingStyles() {
     CHECK(!cons30.negativeSpeed && !aggr30.negativeSpeed);
     CHECK(cons30.minGap > aggr30.minGap);    // 保守跟得更远
     CHECK(cons30.minGap > 0.0 && aggr30.minGap > 0.0);
+    // 30m 下有符号 minA 受 bMax 截断影响：保守 -8.000、激进 -7.395。
+    // 这里比较制动幅值，证明保守刹车更重；有符号“保守更轻”放到 24m。
+    CHECK(std::abs(cons30.minAccel) > std::abs(aggr30.minAccel));
 
     const IdmStyleRun cons24 = runIdmStyle(idmConservative(), 24.0);
     const IdmStyleRun aggr24 = runIdmStyle(idmAggressive(), 24.0);
@@ -164,7 +167,7 @@ static void testIdmDrivingStyles() {
     CHECK_NEAR(cons24.minAccel, -idmConservative().bMax, 1e-9);  // 两套 bMax 都生效
     CHECK_NEAR(aggr24.minAccel, -idmAggressive().bMax, 1e-9);
 
-    std::printf("  [style 30m: gap only] cons minA=%.3f gap=%.3f | aggr minA=%.3f gap=%.3f\n",
+    std::printf("  [style 30m: gap + brake mag] cons minA=%.3f gap=%.3f | aggr minA=%.3f gap=%.3f\n",
                 cons30.minAccel, cons30.minGap, aggr30.minAccel, aggr30.minGap);
     std::printf("  [style 24m: bMax binds] cons minA=%.3f gap=%.3f | aggr minA=%.3f gap=%.3f\n",
                 cons24.minAccel, cons24.minGap, aggr24.minAccel, aggr24.minGap);
