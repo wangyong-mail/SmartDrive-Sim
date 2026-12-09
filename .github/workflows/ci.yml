@@ -31,7 +31,7 @@ jobs:
       - name: 配置（Ninja + Release，开启测试目标）
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          -DENABLE_ENV_TESTS=ON -DENABLE_MOBIL_TEST=ON
+          -DENABLE_ENV_TESTS=ON -DENABLE_MOBIL_TEST=ON -DENABLE_IDM_TEST=ON
 
       - name: 编译 Release
         run: cmake --build build --parallel
@@ -44,6 +44,9 @@ jobs:
 
       - name: MOBIL 自测（4 组）
         run: .\build\mobil_selftest.exe
+
+      - name: IDM 自测（公式边界 + 3 场景 + 风格对比）
+        run: .\build\idm_selftest.exe
 
       - name: 控制台冒烟（跑一遍并写出 trajectory.csv）
         env:
@@ -68,7 +71,7 @@ jobs:
       - name: 配置（开启测试目标）
         run: >
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          -DENABLE_ENV_TESTS=ON -DENABLE_MOBIL_TEST=ON
+          -DENABLE_ENV_TESTS=ON -DENABLE_MOBIL_TEST=ON -DENABLE_IDM_TEST=ON
 
       - name: 编译
         run: cmake --build build --parallel
@@ -81,6 +84,9 @@ jobs:
 
       - name: MOBIL 自测（4 组）
         run: ./build/mobil_selftest
+
+      - name: IDM 自测（公式边界 + 3 场景 + 风格对比）
+        run: ./build/idm_selftest
 
       - name: 控制台冒烟（跑一遍并写出 trajectory.csv）
         env:

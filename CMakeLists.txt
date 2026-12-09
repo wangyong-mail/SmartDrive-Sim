@@ -7,6 +7,8 @@ option(ENABLE_QT_GUI "Build the Qt6 Widgets graphical interface" OFF)
 option(ENABLE_ENV_TESTS "Build the environment module tests (tests_env)" OFF)
 # 可选：构建 MOBIL 自测（tests/mobil_selftest.cpp，原先只能用 g++ 手工编译）
 option(ENABLE_MOBIL_TEST "Build the MOBIL self test (tests/mobil_selftest.cpp)" OFF)
+# 可选：构建 IDM 跟驰自测（tests/idm_selftest.cpp）
+option(ENABLE_IDM_TEST "Build the IDM self test (tests/idm_selftest.cpp)" OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -57,4 +59,11 @@ endif ()
 if (ENABLE_MOBIL_TEST)
     add_executable(mobil_selftest tests/mobil_selftest.cpp)
     target_link_libraries(mobil_selftest PRIVATE smartdrive_core)
+endif ()
+
+# ---- 可选：IDM 自测（tests/idm_selftest.cpp）----
+# 公式边界 + 三种跟驰场景 + 驾驶风格对比 + 整链路仿真
+if (ENABLE_IDM_TEST)
+    add_executable(idm_selftest tests/idm_selftest.cpp)
+    target_link_libraries(idm_selftest PRIVATE smartdrive_core)
 endif ()
