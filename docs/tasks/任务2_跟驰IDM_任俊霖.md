@@ -28,6 +28,8 @@ Vehicle* Road::leaderInLane(int lane,double x);// 取同车道前车
 
 ## 驾驶风格参数（issue #24）
 
+> 本次改动分支：`feat/idm-styles`（从最新 `origin/main` 切出，未直接改 `main`）；原 `feat/idm` 分支保留。
+
 | 风格 | 工厂函数 | `T` (s) | `s0` (m) | `a` (m/s²) | `b` (m/s²) | `bMax` (m/s²) | 特点 |
 |---|---|---|---|---|---|---|---|
 | 普通 | `IDMParams{}` | 1.5 | 2.0 | 1.5 | 2.0 | 12.0 | 基线默认值 |
