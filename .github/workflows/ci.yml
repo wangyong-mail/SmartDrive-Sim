@@ -105,6 +105,15 @@ jobs:
       - name: 编译 GUI
         run: cmake --build build-qt --parallel
 
+      # #019：渲染层以前只能人工目测，这里补一条无头冒烟。
+      # QT_QPA_PLATFORM=offscreen 让 CI 机器没有桌面会话也能建窗口；
+      # --selftest 会构造主窗口、自动跑 1.5 s，然后退出，返回 0 即通过。
+      - name: GUI 冒烟（启动 1.5 s 后自动退出）
+        timeout-minutes: 2          # 防止界面卡死后一直占着 runner
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: .\build-qt\gui\SmartDriveSimQt.exe --selftest
+
       - name: 上传 Qt 产物
         uses: actions/upload-artifact@v4
         with:

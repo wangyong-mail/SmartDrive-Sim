@@ -10,6 +10,7 @@
 #include <QVBoxLayout>
 #include <QScreen>
 #include <algorithm>
+#include <cmath>
 #include "ControlPanel.h"
 #include "RoadView.h"
 #include "Scenario.h"
@@ -148,6 +149,7 @@ void MainWindow::rebuildSimulation() {
     view_->setRoad(&sim_->road);
     simTime_ = 0.0;
     stepIndex_ = 0;
+    lastRefillTime_ = -1.0;   // 新场景重新计补车节流
     view_->setPaused(!running_);
     view_->update();
     panel_->refresh(0.0);
@@ -166,9 +168,77 @@ void MainWindow::tick() {
     simTime_ += sim_->dt;
     sim_->step(simTime_);
     ++stepIndex_;
+    refillTraffic();     // #014：场景跑空后自动补车，长时演示不再变空路
     view_->update();
     panel_->refresh(simTime_);
     updateClock();
+}
+
+// ---------------------------------------------------------------------------
+// #014 GUI 侧：场景跑空后自动补车
+//
+// 内核场景只描述"初始布局"：16 辆车铺在 800 m 路段上，约 65 s 全部驶出，
+// 之后界面就只剩一条空路，录屏和报告出图后段没有内容。
+// 内核侧的闭环（Scenario::refill）还在道路环境组手里，界面先做一份等效的轻量补车：
+//   * 在途社会车少于 kLiveFloor 时，隔 kRefillInterval 秒补 1 辆，避免一次冒出一排；
+//   * 补在 ego 前方 150~220 m（投影里刚进远景，不会凭空出现在画面中央），
+//     车速 12~14 m/s 比 ego 慢，保证补进来的车一定会被追上并超越；
+//   * 车道以 ego 所在车道为基准按 {0,+1,-1} 轮换，保证左右都有车可绕；
+//   * 同车道前后各留 kSpawnClearance 净空才放车，不制造重叠；
+//   * ego 自己驶出路段时（内核会连 ego 一起回收）就地重放当前场景，
+//     仿真时钟继续走，画面不会停在一辆车上。
+// ---------------------------------------------------------------------------
+namespace {
+constexpr int    kLiveFloor      = 9;     // 在途社会车少于该值开始补
+constexpr double kRefillInterval = 1.2;   // 补车最小间隔（秒）
+constexpr double kSpawnAheadMin  = 150.0; // 补车最近距离（ego 车头前方）
+constexpr double kSpawnAheadMax  = 220.0; // 补车最远距离
+constexpr double kSpawnClearance = 12.0;  // 同车道前后净空
+constexpr double kEndWrapMargin  = 90.0;  // ego 距末端不足该值即重放
+}  // namespace
+
+void MainWindow::refillTraffic() {
+    if (sim_ == nullptr) return;
+    Road& road = sim_->road;
+    const Vehicle* ego = road.ego();
+
+    // ego 已驶出路段（或不在了）：重放当前场景的初始布局，时钟不清零
+    if (ego == nullptr || ego->x > road.length - kEndWrapMargin) {
+        sim_->seedScenarioOf(Scenario::byIndex(scenario_));
+        lastRefillTime_ = simTime_;
+        return;
+    }
+
+    if (lastRefillTime_ >= 0.0 && simTime_ - lastRefillTime_ < kRefillInterval)
+        return;
+
+    int live = 0;
+    for (const auto& kv : road.vehicles)
+        if (!kv.second.isEgo) ++live;
+    if (live >= kLiveFloor) return;
+
+    static const int kLaneOffset[3] = {0, 1, -1};
+    const int laneCount = road.laneCount();
+    for (int offset : kLaneOffset) {
+        const int lane = ego->lane + offset;
+        if (lane < 0 || lane >= laneCount) continue;
+
+        // 补车点：在前方 150~220 m 之间错开，避免每次都落在同一处
+        const double span = kSpawnAheadMax - kSpawnAheadMin;
+        const double ahead = kSpawnAheadMin + std::fmod(simTime_ * 37.0, span);
+        const double x = ego->x + ahead;
+        if (x > road.length - 20.0) continue;   // 前方放不下，换下一档车道
+
+        const Vehicle* lead = road.leaderInLane(lane, x);
+        if (lead != nullptr && lead->rearX() - x < kSpawnClearance) continue;
+        const Vehicle* follow = road.followerInLane(lane, x);
+        if (follow != nullptr && x - follow->x < kSpawnClearance) continue;
+
+        const double v = 12.0 + std::fmod(simTime_ * 13.0, 2.0);   // 12~14 m/s
+        road.addVehicle(lane, x, v, v);
+        lastRefillTime_ = simTime_;
+        return;
+    }
 }
 
 void MainWindow::start() {
@@ -179,6 +249,8 @@ void MainWindow::start() {
     panel_->setRunning(true);
     setChipState(true);
 }
+
+void MainWindow::autoStartForSelftest() { start(); }
 
 void MainWindow::pause() {
     if (!running_ && !timer_->isActive()) {

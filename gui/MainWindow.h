@@ -15,6 +15,10 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget* parent = nullptr);
 
+    // 自检模式（--selftest）：不起手点按钮也自动开跑，
+    // 让 CI 的 offscreen 冒烟能真正走一遍"定时器 → 步进 → 重绘"（#019）
+    void autoStartForSelftest();
+
 private slots:
     void tick();
     void toggleRun();
@@ -39,6 +43,9 @@ private:
 
     void rebuildSimulation();
     void buildScenario();
+    void refillTraffic();          // 长时演示补车（#014 GUI 侧）
     void updateClock();
     void setChipState(bool running);
+
+    double lastRefillTime_ = -1.0;  // 上次补车时刻，-1 表示还没补过
 };
