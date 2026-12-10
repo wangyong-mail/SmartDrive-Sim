@@ -148,17 +148,77 @@ void Road::clear() {
     for (Lane& L : lanes) L.clear();
     nextId = 0;
     egoId_ = -1;
+    // 待补队列与场景绑定：换场景时旧的离场车辆不该补进新场景
+    pending_.clear();
+    refillHook_ = nullptr;
 }
 
 int Road::recycleOutOfBounds() {
+    // 回收轮次自增：离场车辆记下当轮编号，补给时保证"离场后至少空过一步"
+    // 才重新入队，否则同一 id 的相邻两行轨迹会出现位置突变（轨迹审计 A2 会判为积分不一致）。
+    ++recycleEpoch_;
+
     // 收集待回收的 id，避免遍历中修改容器
     std::vector<int> gone;
     gone.reserve(vehicles.size());
     for (const auto& kv : vehicles) {
+        // 回收口径与基线一致：车尾越过道路末端即回收。
+        // 换道中的车同样回收 —— removeVehicle 会连同目标车道上的影子条目一并摘除，
+        // 不会留下悬空 id。若让它滞留路面（等换道完成再回收），驶出道路的车会
+        // 继续挡着后车，改变车流行为（例如到达事件车被迫提前换道）。
         if (kv.second.rearX() > length) gone.push_back(kv.first);
     }
-    for (int id : gone) removeVehicle(id);
+
+    for (int id : gone) {
+        // 离场车辆暂存：场景模块可把它们重新排到队伍最前面（闭环补给，#014）
+        const Vehicle& v = vehicles.find(id)->second;
+        PendingVehicle pv;
+        pv.id = v.id;
+        pv.lane = v.lane;
+        pv.desiredSpeed = v.desiredSpeed;
+        pv.isEgo = v.isEgo;
+        pv.exitedEpoch = recycleEpoch_;
+        pending_.push_back(pv);
+        removeVehicle(id);
+    }
+
+    // 补给回调：Road 只提供时机与离场队列，补什么车由场景模块决定
+    if (refillHook_) refillHook_(*this);
+
     return static_cast<int>(gone.size());
+}
+
+std::vector<Road::PendingVehicle> Road::takeRefillable() {
+    // 只取"离场后至少空过一步"的车辆：重新入队时与该车上一条轨迹之间
+    // 至少间隔一帧，轨迹审计 A2 才会跳过位置突变的那一段。
+    std::vector<PendingVehicle> out;
+    std::vector<PendingVehicle> rest;
+    out.reserve(pending_.size());
+    rest.reserve(pending_.size());
+    for (const PendingVehicle& pv : pending_) {
+        if (pv.exitedEpoch < recycleEpoch_) out.push_back(pv);
+        else rest.push_back(pv);
+    }
+    pending_.swap(rest);
+    return out;
+}
+
+void Road::returnRefillable(const std::vector<PendingVehicle>& back) {
+    // 归还的车辆比尚未取出的更早离场，插到队首以保持"先离场先入队"的次序
+    pending_.insert(pending_.begin(), back.begin(), back.end());
+}
+
+int Road::addVehicleWithId(int id, int lane, double x, double v, double desiredSpeed) {
+    // 车道越界 / id 非法 / id 已被占用时一律拒绝，避免出现重复 id 破坏两份索引的一致性
+    if (!validLane(lane)) return -1;
+    if (id < 0) return -1;
+    if (vehicles.find(id) != vehicles.end()) return -1;
+    if (id >= nextId) nextId = id + 1;
+
+    Vehicle veh(id, lane, x, v, desiredSpeed);
+    vehicles.emplace(id, veh);
+    lanes[lane].insertUnique(x, id);
+    return id;
 }
 
 bool Road::verifyIndexConsistency(std::string* reason) const {
