@@ -133,7 +133,7 @@ CI 新增的 GUI 冒烟（`--selftest`，跑 1.5 s 后退出）期间无车驶�
 
 | ctest 用例 | 结果 |
 |------------|------|
-| `smartdrive_tests` | **100 / 100 通过** ✅ |
+| `smartdrive_tests` | **114 / 114 通过** ✅（合并主干后新增 14 项 IDM 相关测试） |
 | `smartdrive_csv` | **CSV OK**（13 列固定表头，0 错） ✅ |
 | `smartdrive_audit` | **审计通过：A1–A7 全部自洽** ✅ |
 | `smartdrive_integration` | 空场步数 **全部 0** ✅ |
