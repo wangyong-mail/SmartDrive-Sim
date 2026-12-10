@@ -123,9 +123,11 @@ CI 新增的 GUI 冒烟（`--selftest`，跑 1.5 s 后退出）期间无车驶�
 | `include/Scenario.h` / `src/Scenario.cpp` | `Scenario::refill` 接口与实现、强制换道场景布局调整、`seed` 注册补给钩子 |
 | `tests_env/test_scenario_behavior.cpp` | 新增 #013 时序断言与 #014 闭环断言（15 → 27 项） |
 | `docs/tasks/任务4_道路环境_何玉.md` | 修复过程记录与 PR 说明 |
+| `docs/tasks/任务4_交付报告_Issue23_何玉.md` | 交付报告 |
+| `docs/tasks/任务4_PR文案_Issue23.md` | 本文案 |
+| `docs/05_建议与变更记录.md` | #013 / #014 状态更新为已合并，补齐 PR #30 与提交号（提交 `01ebd95`） |
 
-**未触碰**：`src/Simulation.cpp`（王勇）、`tests/`（冉琪源）、`gui/`（马云天/王勇）、
-`docs/05_建议与变更记录.md`（冉琪源）。
+**未触碰**：`src/Simulation.cpp`（王勇）、`tests/`（冉琪源）、`gui/`（马云天/王勇）。
 
 ## 验证结果
 
@@ -164,4 +166,13 @@ ctest --test-dir build --output-on-failure
 根因是浮点精度：运行期 `120.0/sim.dt` 的实际值为 599.99999999999995…（截断得 599），
 而编译期 `120.0/0.2` 按精确有理数折叠为 600，断言恒不成立。
 修法为 `check(st.steps == total, ...)`（1 行），属他人负责文件，已发请求待其自行处理。
+
+## Issue 验收标准对照
+
+| 验收标准 | 状态 |
+|---|---|
+| cmake 构建通过、ctest 7/7 全绿 | ✅ 除上述既存浮点断言外全绿（单元 114/114、CSV 校验、审计 A1–A7、env 75/75、行为 27/27、MOBIL 自测） |
+| 新增「换道时刻 t > 1.0 s」断言通过 | ✅ 实测 t = 2.60 s |
+| `smartdrive_integration` 空场步数全部 < 50 | ✅ 四个场景全部 = 0（原 277–438） |
+| docs/05 中 #013 / #014 状态改为「已合并」，填 PR 号与提交号 | ✅ 已更新（PR #30，提交 `b0e176d` / `01ebd95`） |
 ```
