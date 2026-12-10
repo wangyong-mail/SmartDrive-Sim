@@ -104,7 +104,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     vhead->setSpacing(10);
     auto* vtitle = new QLabel("道路视图");
     vtitle->setObjectName("viewTitle");
-    auto* vhint = new QLabel("2.5D 透视 · 后视视角 · 雷达环与路径箭头叠加");
+    auto* vhint = new QLabel("车尾视角 · 实时车距");
     vhint->setObjectName("viewHint");
     vhead->addWidget(vtitle);
     vhead->addStretch(1);
