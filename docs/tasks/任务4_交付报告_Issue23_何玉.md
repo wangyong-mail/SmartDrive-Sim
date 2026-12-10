@@ -171,7 +171,9 @@ CI 新增的 GUI 冒烟（`--selftest`，跑 1.5 s 后退出）期间无车驶�
 | `tests_env/test_scenario_behavior.cpp` | #013 时序断言 + #014 闭环断言（15 → 27 项） | +110 |
 | `docs/tasks/任务4_道路环境_何玉.md` | 修复过程记录 + PR 说明 | +129 |
 
-**未触碰**：`src/Simulation.cpp`（王勇）、`tests/`（冉琪源）、`gui/`（马云天/王勇）、`docs/05_建议与变更记录.md`（冉琪源）。
+**未触碰**：`src/Simulation.cpp`（王勇）、`tests/`（冉琪源）、`gui/`（马云天/王勇）。
+（`docs/05_建议与变更记录.md` 已获何玉授权并更新 —— #013 / #014 状态改为「已合并」，
+补齐 PR #30 与提交号，提交 `01ebd95`。）
 
 ---
 
@@ -181,7 +183,7 @@ CI 新增的 GUI 冒烟（`--selftest`，跑 1.5 s 后退出）期间无车驶�
 
 | 用例 | 结果 |
 |------|------|
-| `smartdrive_tests` | **100 / 100 通过** ✅ |
+| `smartdrive_tests` | **114 / 114 通过** ✅（合并主干后新增 14 项 IDM 相关测试） |
 | `smartdrive_csv` | **CSV OK**（13 列固定表头，0 错） ✅ |
 | `smartdrive_audit` | **审计通过：A1–A7 全部自洽** ✅ |
 | `smartdrive_integration` | 空场步数 **全部 0** ✅；仅剩「步数不足: 599」失败 ⚠️ 见 5.3 |
@@ -250,9 +252,11 @@ ctest --test-dir build --output-on-failure
 
 ## 七、边界与协作
 
-- 本次改动**仅限任务4负责的文件**；两处必要的他人文件改动已向何玉发请求，答复均为「暂不处理」：
-  1. `tests/integration_long_run.cpp`（冉琪源）：既存浮点断言修复（见 5.3）
-  2. `docs/05_建议与变更记录.md`（冉琪源）：#013 / #014 状态改为"已合并"并填 PR 号与提交号
-     （本次提交号：`b0e176d` 代码、`7e934a6`/`cbef609` 文档）
-- PR 需在仓库网页创建：`main` ← `feat/env`（标题与说明见
-  [`docs/tasks/任务4_道路环境_何玉.md`](任务4_道路环境_何玉.md)）
+- 本次代码改动**仅限任务4负责的文件**；一处他人文件改动已获何玉授权并完成：
+  - `docs/05_建议与变更记录.md`（冉琪源）：#013 / #014 状态改为「已合并」并填 PR 号与提交号
+    （提交 `01ebd95`；代码提交 `b0e176d`，文档提交 `7e934a6`/`cbef609`/`5775e72`/`806449f`）
+- 一处待他人处理（已发请求，何玉答复暂不处理）：
+  - `tests/integration_long_run.cpp`（冉琪源）：既存浮点断言修复（见 5.3）
+- **PR #30 已创建**：<https://github.com/wangyong-mail/SmartDrive-Sim/pull/30>
+  （base `main` ← compare `feat/env`，待组长 review 与合并；
+  标题与描述见 [`docs/tasks/任务4_PR文案_Issue23.md`](任务4_PR文案_Issue23.md)）
