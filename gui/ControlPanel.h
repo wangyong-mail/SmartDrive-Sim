@@ -12,7 +12,7 @@ class QComboBox;
 class QPushButton;
 class QGridLayout;
 
-// 左侧控制面板（深色仪表盘风格）：
+// 左侧控制面板：
 // 运行控制 → 运行指标 → 参数调节（滑杆+数值联动）→ 车辆实时数据
 class ControlPanel : public QWidget {
     Q_OBJECT
@@ -63,7 +63,6 @@ private:
     ParamRow pAth_;
     ParamRow pBSafe_;
 
-    QLabel* lblTime_ = nullptr;
     QLabel* lblCount_ = nullptr;
     QLabel* lblLC_ = nullptr;
     QLabel* lblAvgV_ = nullptr;

@@ -21,20 +21,7 @@ QFont uiFont(int pixelSize, bool bold = false) {
     return f;
 }
 
-void drawGlassCard(QPainter& p, const QRectF& rect, double radius) {
-    p.setPen(Qt::NoPen);
-    for (int offset = 6; offset >= 2; offset -= 2) {
-        p.setBrush(QColor(24, 42, 68, 8));
-        p.drawRoundedRect(rect.adjusted(-offset, 0, offset, offset),
-                          radius + offset, radius + offset);
-    }
-    QLinearGradient glass(0, rect.top(), 0, rect.bottom());
-    glass.setColorAt(0.0, QColor(255, 255, 255, 246));
-    glass.setColorAt(1.0, QColor(234, 243, 255, 225));
-    p.setBrush(glass);
-    p.setPen(QPen(QColor(255, 255, 255, 218), 1.0));
-    p.drawRoundedRect(rect, radius, radius);
-}
+using theme::drawGlassCard;
 
 QString stateText(LaneChangeState s) {
     switch (s) {
@@ -67,226 +54,53 @@ QColor followingGapColor(double meters) {
 }
 
 // 同一辆车在主画面和俯视图使用同一组车漆和车身比例。
-struct CarStyle {
-    QColor paint;
-    double roofInset;
-    double roofHeight;
-    double cabinEnd;
-    double rearAspect;
-    bool boxTruck = false;
+struct CarArt {
+    QPixmap rear;
+    QPixmap top;
+    double aspect;
+
+    explicit CarArt(const QString& name)
+        : rear(":/assets/" + name + ".png"), top(":/assets/" + name + "-top.png"),
+          aspect(double(rear.height()) / rear.width()) {}
 };
 
-const CarStyle& carStyle(int id, bool ego) {
-    static const CarStyle coupe{QColor("#DDA41E"), 23, 18, 74, 0.62};
-    static const CarStyle traffic[] = {
-        {QColor("#D9E1E9"), 22, 17, 70, 0.64},  // 轿车
-        {QColor("#B9CEE0"), 0, 0, 0, 1.24, true}, // 厢式卡车
-        {QColor("#769487"), 14, 9, 82, 0.83},   // SUV
-        {QColor("#B85B57"), 20, 13, 89, 0.69},  // 两厢车
-        {QColor("#859AB5"), 8, 5, 92, 0.98},    // 厢式面包车
-    };
-    return ego ? coupe : traffic[id % 5];
+const CarArt& carArt(int id) {
+    static const CarArt ego("ego");
+    static const CarArt traffic[] = {CarArt("sedan"), CarArt("truck"), CarArt("suv"),
+                                     CarArt("hatch"), CarArt("van")};
+    return id == 0 ? ego : traffic[id % 5];
 }
 
-void drawTruckRear(QPainter& p, const QColor& color) {
-    QLinearGradient panel(0, 0, 100, 0);
-    panel.setColorAt(0.0, color.darker(125));
-    panel.setColorAt(0.2, color.lighter(110));
-    panel.setColorAt(1.0, color.darker(106));
-    p.setPen(QPen(color.darker(157), 1.6));
-    p.setBrush(panel);
-    p.drawRoundedRect(QRectF(6, 3, 88, 76), 3, 3);
-    p.drawRect(QRectF(11, 8, 78, 65));
-    p.drawLine(QPointF(50, 8), QPointF(50, 73));
-    p.drawLine(QPointF(44, 20), QPointF(44, 63));
-    p.drawLine(QPointF(56, 20), QPointF(56, 63));
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor("#232C38"));
-    p.drawRoundedRect(QRectF(7, 81, 86, 10), 2, 2);
-    p.setBrush(QColor("#E84843"));
-    p.drawRoundedRect(QRectF(9, 78, 14, 5), 1, 1);
-    p.drawRoundedRect(QRectF(77, 78, 14, 5), 1, 1);
-    p.setBrush(QColor("#E8EDF3"));
-    p.drawRect(QRectF(41, 83, 18, 5));
-}
-
-void drawTruckTop(QPainter& p, const QColor& color) {
-    p.setPen(Qt::NoPen);
-    p.setBrush(color.darker(125));
-    p.drawRoundedRect(QRectF(10, 2, 80, 35), 15, 7);
-    p.setBrush(QColor("#263646"));
-    p.drawRoundedRect(QRectF(18, 14, 64, 7), 9, 2);
-    p.setBrush(color.lighter(117));
-    p.setPen(QPen(color.darker(135), 4.0));
-    p.drawRoundedRect(QRectF(5, 27, 90, 71), 6, 3);
-    p.setPen(QPen(QColor("#EF655B"), 5.0));
-    p.drawLine(QPointF(9, 94), QPointF(24, 94));
-    p.drawLine(QPointF(76, 94), QPointF(91, 94));
-}
-
-// 车尾采用归一化坐标。收窄车顶、展开后肩，尾厢和保险杠各有独立的受光面。
-void drawRearCar(QPainter& p, const QRectF& bounds, int id, bool ego, bool changing, double brake = 0.0) {
-    const CarStyle& style = carStyle(id, ego);
-    const double roof = style.roofInset;
-    const double top = style.roofHeight;
+void drawRearCar(QPainter& p, const QRectF& body, const Vehicle& car, double brake = 0) {
     p.save();
-    p.translate(bounds.topLeft());
-    p.scale(bounds.width() / 100.0, bounds.height() / 100.0);
-    p.setPen(Qt::NoPen);
-    p.save();
-    p.translate(50, 94);
-    p.scale(1.0, 0.18);
-    QRadialGradient shadow(QPointF(0, 0), 57);
-    shadow.setColorAt(0.0, QColor(9, 19, 34, 160));
-    shadow.setColorAt(0.55, QColor(9, 19, 34, 100));
-    shadow.setColorAt(1.0, QColor(9, 19, 34, 0));
-    p.setBrush(shadow);
-    p.drawEllipse(QPointF(0, 0), 57, 57);
+    const double w = body.width();
+    p.translate(body.center().x(), body.bottom());
+    p.scale(w, w * .16);
+    QRadialGradient shadow(0, 0, .59);
+    shadow.setColorAt(0, QColor(3, 38, 89, 180));
+    shadow.setColorAt(.63, QColor(6, 43, 94, 104));
+    shadow.setColorAt(1, Qt::transparent);
+    p.fillRect(QRectF(-.6, -.6, 1.2, 1.2), shadow);
     p.restore();
-    p.setBrush(QColor("#151C26"));
-    p.drawRoundedRect(QRectF(8, 73, 15, 25), 4, 4);
-    p.drawRoundedRect(QRectF(77, 73, 15, 25), 4, 4);
-    if (style.boxTruck) {
-        drawTruckRear(p, style.paint);
-        p.restore();
-        return;
-    }
-    p.drawRoundedRect(QRectF(3, top + 23, 12, 7), 3, 3);
-    p.drawRoundedRect(QRectF(85, top + 23, 12, 7), 3, 3);
-
-    QPainterPath body;
-    body.moveTo(14, 91);
-    body.cubicTo(5, 86, 6, 52, 13, 43);
-    body.lineTo(roof, top + 5);
-    body.quadTo(roof + 4, top, 50, top);
-    body.quadTo(96 - roof, top, 100 - roof, top + 5);
-    body.lineTo(87, 43);
-    body.cubicTo(94, 52, 95, 86, 86, 91);
-    body.closeSubpath();
-    QLinearGradient finish(0, top, 0, 92);
-    finish.setColorAt(0.0, style.paint.lighter(168));
-    finish.setColorAt(0.46, style.paint.lighter(126));
-    finish.setColorAt(0.52, style.paint);
-    finish.setColorAt(0.77, style.paint.darker(130));
-    finish.setColorAt(1.0, style.paint.darker(185));
-    p.setBrush(finish);
-    p.setPen(QPen(changing ? theme::kWarn : style.paint.darker(190), 1.0));
-    p.drawPath(body);
-
-    QPainterPath window;
-    window.moveTo(roof + 4, top + 7);
-    window.quadTo(50, top + 4, 96 - roof, top + 7);
-    window.lineTo(82, 44);
-    window.quadTo(50, 47, 18, 44);
-    window.closeSubpath();
-    QLinearGradient glass(0, top + 6, 0, 46);
-    glass.setColorAt(0.0, QColor("#41536A"));
-    glass.setColorAt(0.36, QColor("#283646"));
-    glass.setColorAt(1.0, QColor("#111A26"));
-    p.setPen(QPen(QColor("#17222F"), 1.2));
-    p.setBrush(glass);
-    p.drawPath(window);
-    p.setPen(QPen(QColor(221, 240, 255, 104), 1.2));
-    p.drawLine(QPointF(roof + 7, top + 9), QPointF(93 - roof, top + 9));
-    p.setPen(QPen(style.paint.lighter(165), 0.9));
-    p.drawLine(QPointF(15, 50), QPointF(85, 50));
-
-    p.setPen(Qt::NoPen);
-    p.setBrush(style.paint.darker(150));
-    p.drawRoundedRect(QRectF(34, 60, 32, 13), 3, 3);
-    if (bounds.width() >= 42) {
-        p.setBrush(QColor("#CFDAE5"));
-        p.drawRoundedRect(QRectF(39, 63, 22, 6), 1, 1);
-        p.setBrush(QColor(164 + static_cast<int>(91 * brake), 45, 45));
-        p.drawRoundedRect(QRectF(40, 43, 20, 2), 1, 1);
-    }
-
-    p.setBrush(QColor("#1B232E"));
-    p.drawRoundedRect(QRectF(12, 82, 76, 11), 3, 3);
-    for (int side = 0; side < 2; ++side) {
-        p.save();
-        if (side == 1) {
-            p.translate(100, 0);
-            p.scale(-1, 1);
+    const QPixmap& rear = carArt(car.id).rear;
+    p.drawPixmap(body, rear, rear.rect());
+    if (brake > .01) {
+        const double y = body.top() + .51 * body.height();
+        for (double side : {-1., 1.}) {
+            QRadialGradient glow(body.center().x() + side * w * .33, y, w * .13);
+            glow.setColorAt(0, QColor(255, 32, 56, int(215 * brake)));
+            glow.setColorAt(1, Qt::transparent);
+            p.fillRect(body, glow);
         }
-        QPainterPath lamp;
-        lamp.moveTo(9, 54);
-        lamp.lineTo(31, 55);
-        lamp.quadTo(29, 61, 24, 63);
-        lamp.lineTo(11, 61);
-        lamp.closeSubpath();
-        p.setBrush(QColor("#90252A"));
-        p.drawPath(lamp);
-        p.setPen(QPen(QColor(231 + static_cast<int>(24 * brake),
-                             74 + static_cast<int>(67 * brake),
-                             68 + static_cast<int>(56 * brake)), 2.2 + brake));
-        p.drawLine(QPointF(11, 56), QPointF(28, 57));
-        if (bounds.width() >= 55) {
-            p.setPen(QPen(QColor("#8793A0"), 1.4));
-            p.setBrush(QColor("#0F141B"));
-            p.drawRoundedRect(QRectF(19, 86, 9, 5), 2, 2);
-        }
-        p.restore();
     }
-    p.restore();
+    if (car.lcState == LaneChangeState::Changing && std::fmod(car.lcProgress * 4, 1.) < .6) {
+        const double side = car.targetLane < car.lane ? -1 : 1;
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#FFAE18"));
+        p.drawEllipse(body.center() + QPointF(side * w * .37, 0), .033 * w, .019 * w);
+    }
 }
 
-// 俯视图车头向上，前后风挡与车顶分开绘制。
-void drawTopCar(QPainter& p, const QRectF& bounds, int id, bool ego) {
-    const CarStyle& style = carStyle(id, ego);
-    const double roof = style.roofInset;
-    const double rear = style.cabinEnd;
-    p.save();
-    p.translate(bounds.topLeft());
-    p.scale(bounds.width() / 100.0, bounds.height() / 100.0);
-    if (style.boxTruck) {
-        drawTruckTop(p, style.paint);
-        p.restore();
-        return;
-    }
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(12, 20, 31, 165));
-    p.drawRoundedRect(QRectF(1, 11, 98, 84), 18, 11);
-
-    QPainterPath body;
-    body.moveTo(50, 1);
-    body.cubicTo(79, 1, 93, style.roofHeight * 0.28, 96, 20);
-    body.lineTo(94, 83);
-    body.quadTo(92, 98, 74, 99);
-    body.lineTo(26, 99);
-    body.quadTo(8, 98, 6, 83);
-    body.lineTo(4, 20);
-    body.cubicTo(7, style.roofHeight * 0.28, 21, 1, 50, 1);
-    body.closeSubpath();
-    QLinearGradient paint(0, 0, 100, 0);
-    paint.setColorAt(0.0, style.paint.darker(155));
-    paint.setColorAt(0.5, style.paint.lighter(147));
-    paint.setColorAt(1.0, style.paint.darker(145));
-    p.setPen(QPen(ego ? QColor("#ECF7FF") : style.paint.darker(180), ego ? 3.5 : 2.5));
-    p.setBrush(paint);
-    p.drawPath(body);
-
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor("#202C3A"));
-    p.drawPolygon(QPolygonF{QPointF(13, 28), QPointF(87, 28),
-                            QPointF(100 - roof, 45), QPointF(roof, 45)});
-    p.drawPolygon(QPolygonF{QPointF(roof, rear - 11), QPointF(100 - roof, rear - 11),
-                            QPointF(85, rear), QPointF(15, rear)});
-    p.setBrush(QColor("#263646"));
-    p.drawPolygon(QPolygonF{QPointF(11, 31), QPointF(roof - 3, 45),
-                            QPointF(roof - 3, rear - 11), QPointF(12, rear)});
-    p.drawPolygon(QPolygonF{QPointF(89, 31), QPointF(103 - roof, 45),
-                            QPointF(103 - roof, rear - 11), QPointF(88, rear)});
-    p.setPen(QPen(QColor("#F0F5FF"), 3.0));
-    p.drawLine(QPointF(12, 13), QPointF(27, 8));
-    p.drawLine(QPointF(73, 8), QPointF(88, 13));
-    p.setPen(QPen(QColor("#FF645D"), 4.0));
-    p.drawLine(QPointF(10, 91), QPointF(28, 95));
-    p.drawLine(QPointF(72, 95), QPointF(90, 91));
-    p.restore();
-}
-
-// 检测框：四角 L 形括标（HUD 风格，比整圈矩形更精致）
 void drawCornerBrackets(QPainter& p, const QRectF& b, const QColor& col,
                         double arm) {
     QPen pen(col);
@@ -355,7 +169,7 @@ void RoadView::setPaused(bool paused) {
 
 void RoadView::paintEvent(QPaintEvent*) {
     QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
     p.setRenderHint(QPainter::TextAntialiasing, true);
 
     const int W = width(), H = height();
@@ -383,7 +197,7 @@ void RoadView::paintEvent(QPaintEvent*) {
     const QString gap = lead ? QStringLiteral("%1 m").arg(gapMeters, 0, 'f', 1)
                              : QStringLiteral("—");
     const QColor gapColor = followingGapColor(gapMeters);
-    const QColor gapTextColor = lead ? gapColor.darker(165) : theme::kTextDim;
+    const QColor gapTextColor = lead ? gapColor.darker(170) : theme::kTextDim;
 
     // 累计 ego 实际行驶里程，用于路面滚动相位
     if (ego) {
@@ -397,14 +211,14 @@ void RoadView::paintEvent(QPaintEvent*) {
     // ---------- 投影参数：相机在 ego 车尾后方 ----------
     Proj pr;
     pr.cx = W / 2.0;
-    pr.horizonY = H * 0.30;
-    const double nearD = 3.0;
+    pr.horizonY = H * 0.32;
+    const double nearD = 3.6;
     const double farD = 230.0;
-    pr.K = (H * 0.96 - pr.horizonY) * nearD;
-    constexpr double egoRearDepth = 4.4;
-    constexpr double egoWidthFraction = 0.30;
+    pr.K = (H * 1.005 - pr.horizonY) * nearD;
+    constexpr double egoRearDepth = 5.4;
+    constexpr double egoWidthFraction = 0.25;
     const double egoWidthMeters = ego ? ego->width : 1.8;
-    pr.horizontalK = W * egoWidthFraction * egoRearDepth / egoWidthMeters;
+    pr.horizontalK = std::min(W * egoWidthFraction, H * .39) * egoRearDepth / egoWidthMeters;
     const double camX = ego ? ego->rearX() - egoRearDepth : 0.0;
 
     // 相机横向跟随 ego，换道时本车保持水平居中。
@@ -413,41 +227,13 @@ void RoadView::paintEvent(QPaintEvent*) {
         : 0.0;
     pr.camW = egoWorldW;
 
-    // ---------- 天空 ----------
-    QLinearGradient sky(0, 0, 0, pr.horizonY + 10);
-    sky.setColorAt(0.0, QColor("#BFD4EC"));
-    sky.setColorAt(0.7, QColor("#E2EDF9"));
-    sky.setColorAt(1.0, QColor("#F6FAFF"));
-    const QRectF skyBounds(0, 0, W, pr.horizonY + 10);
-    p.fillRect(skyBounds, sky);
-    QRadialGradient daylight(QPointF(W * 0.26, pr.horizonY), W * 0.42);
-    daylight.setColorAt(0.0, QColor(255, 248, 233, 148));
-    daylight.setColorAt(1.0, QColor(255, 248, 233, 0));
-    p.fillRect(skyBounds, daylight);
-
-    // 远山（两层固定形状）
-    auto ridge = [&](double baseY, double amp, const QColor& col, int seed) {
-        QPolygonF poly;
-        poly << QPointF(-20, baseY);
-        const int peaks = 7;
-        for (int i = 0; i <= peaks; ++i) {
-            const double x = W * static_cast<double>(i) / peaks;
-            const double h = amp * (0.45 + 0.55 * std::sin(seed * 12.9 + i * 2.1));
-            poly << QPointF(x, baseY - h);
-        }
-        poly << QPointF(W + 20, baseY) << QPointF(W + 20, baseY + 30)
-             << QPointF(-20, baseY + 30);
-        p.setPen(Qt::NoPen);
-        p.setBrush(col);
-        p.drawPolygon(poly);
-    };
-    ridge(pr.horizonY + 6, H * 0.075, QColor(180, 202, 230, 150), 1);
-    ridge(pr.horizonY + 14, H * 0.05, QColor(198, 216, 238, 170), 4);
+    static const QPixmap mountains(":/assets/mountains.png");
+    p.drawPixmap(QRectF(0, H * .19, W, pr.horizonY - H * .19 + 1), mountains, mountains.rect());
 
     // ---------- 地面 ----------
     QLinearGradient ground(0, pr.horizonY, 0, H);
-    ground.setColorAt(0.0, QColor("#E6EEF9"));
-    ground.setColorAt(1.0, QColor("#D2DEEC"));
+    ground.setColorAt(0.0, QColor("#E9F6FF"));
+    ground.setColorAt(1.0, QColor("#4394D7"));
     p.fillRect(QRectF(0, pr.horizonY, W, H - pr.horizonY), ground);
 
     // ---------- 路肩（比路面略宽的暗带）----------
@@ -458,7 +244,7 @@ void RoadView::paintEvent(QPaintEvent*) {
              << QPointF(pr.xOf(farD, shoulderW), pr.yOf(farD))
              << QPointF(pr.xOf(nearD, shoulderW), pr.yOf(nearD));
     p.setPen(Qt::NoPen);
-    p.setBrush(QColor(108, 126, 150));
+    p.setBrush(QColor("#8CC1EA"));
     p.drawPolygon(shoulder);
 
     // ---------- 沥青路面 ----------
@@ -468,9 +254,9 @@ void RoadView::paintEvent(QPaintEvent*) {
          << QPointF(pr.xOf(farD, halfRoad), pr.yOf(farD))
          << QPointF(pr.xOf(nearD, halfRoad), pr.yOf(nearD));
     QLinearGradient asphalt(0, pr.yOf(nearD), 0, pr.yOf(farD));
-    asphalt.setColorAt(0.0, QColor("#56677A"));
-    asphalt.setColorAt(0.55, QColor("#74869B"));
-    asphalt.setColorAt(1.0, QColor("#C4D1E0"));
+    asphalt.setColorAt(0.0, QColor("#427EB7"));
+    asphalt.setColorAt(0.55, QColor("#69A5D7"));
+    asphalt.setColorAt(1.0, QColor("#B6DBF8"));
     p.setBrush(asphalt);
     p.setPen(Qt::NoPen);
     p.drawPolygon(road);
@@ -484,17 +270,17 @@ void RoadView::paintEvent(QPaintEvent*) {
         const double w = (static_cast<double>(k) - laneCount / 2.0) * laneWidth;
         const double firstWx = std::floor(camX / dashSpacing) * dashSpacing;
         for (double wx = firstWx; wx < camX + farD; wx += dashSpacing) {
-            const double d = wx - camX;
-            if (d < nearD) continue;
-            const double d2 = std::min(d + 3.0, farD);
-            const double half = 0.10;   // 固定世界宽度，透视自然近宽远窄
+            const double d = std::max(nearD, wx - camX);
+            const double d2 = std::min(wx - camX + 4.5, farD);
+            if (d2 <= d) continue;
+            const double half = 0.065;   // 固定世界宽度，透视自然近宽远窄
             QPolygonF dash;
             dash << QPointF(pr.xOf(d, w - half), pr.yOf(d))
                  << QPointF(pr.xOf(d2, w - half), pr.yOf(d2))
                  << QPointF(pr.xOf(d2, w + half), pr.yOf(d2))
                  << QPointF(pr.xOf(d, w + half), pr.yOf(d));
             const int alpha = static_cast<int>(std::clamp(
-                235.0 * std::sqrt(nearD / d), 95.0, 235.0));
+                310.0 * std::sqrt(nearD / d), 195.0, 255.0));
             p.setBrush(QColor(255, 255, 255, alpha));
             p.drawPolygon(dash);
         }
@@ -510,22 +296,41 @@ void RoadView::paintEvent(QPaintEvent*) {
                    QPointF(pr.xOf(farD, edge), pr.yOf(farD)));
     }
 
+    for (double side : {-1., 1.}) {
+        const double w = side * (halfRoad + .86);
+        const auto railPoint = [&](double d, double h) {
+            return QPointF(pr.xOf(d, w), pr.yOf(d) - h * pr.K / d);
+        };
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#65A4D8"));
+        for (double d = 4 - std::fmod(camX, 4.); d < farD; d += 4) {
+            if (d < nearD) continue;
+            const double supportWidth = .12 * pr.scale(d);
+            p.drawRect(QRectF(railPoint(d, .23), QSizeF(supportWidth, .23 * pr.K / d)));
+        }
+        p.drawPolygon(QPolygonF{railPoint(nearD, .16), railPoint(nearD, .25),
+                                railPoint(farD, .25), railPoint(farD, .16)});
+        p.setBrush(Qt::white);
+        p.drawPolygon(QPolygonF{railPoint(nearD, .23), railPoint(nearD, .26),
+                                railPoint(farD, .26), railPoint(farD, .23)});
+    }
+
     // 路边反光桩沿道路等距布置，作为观察前后距离的固定参照。
-    constexpr double postSpacing = 20.0;
+    constexpr double postSpacing = 10.0;
     const double firstPost = std::ceil(std::max(0.0, camX + nearD) / postSpacing)
                            * postSpacing;
     const double lastPost = std::min(roadLength, camX + farD);
     p.setPen(Qt::NoPen);
     for (double position = firstPost; position <= lastPost; position += postSpacing) {
         const double depth = position - camX;
-        const double postHeight = 0.32 * pr.K / depth;
-        const double postWidth = 0.13 * pr.scale(depth);
+        const double postHeight = 0.40 * pr.K / depth;
+        const double postWidth = 0.11 * pr.scale(depth);
         const double groundY = pr.yOf(depth);
         for (double side : {-1.0, 1.0}) {
             const double x = pr.xOf(depth, side * (halfRoad + 0.53));
             const QRectF post(x - postWidth / 2.0, groundY - postHeight,
                               postWidth, postHeight);
-            p.setBrush(QColor("#D9E4F0"));
+            p.setBrush(QColor("#FFFFFF"));
             p.drawRoundedRect(post, postWidth * 0.24, postWidth * 0.24);
             p.setBrush(QColor("#526980"));
             p.drawRect(QRectF(post.left(), post.top() + postHeight * 0.22,
@@ -568,6 +373,17 @@ void RoadView::paintEvent(QPaintEvent*) {
         p.restore();
     }
 
+    // 左侧道路柔和过渡到控制面板的蓝白背景。
+    QLinearGradient edgeFade(0, 0, std::min(105., W * .09), 0);
+    edgeFade.setColorAt(0, QColor(218, 240, 255, 215));
+    edgeFade.setColorAt(1, QColor(218, 240, 255, 0));
+    p.fillRect(QRectF(0, H * .24, W * .09, H * .76), edgeFade);
+
+    const double mapWidth = std::clamp(W * .196, 170., 230.);
+    const double hudHeight = std::min(104., H * .13);
+    const double hudWidth = std::min(338., W - 2 * mapWidth - 56.);
+    const QRectF dash((W - hudWidth) / 2, 18, hudWidth, hudHeight);
+
     // ---------- 车辆（远→近，painter 算法）----------
     struct Item {
         const Vehicle* v;
@@ -590,10 +406,9 @@ void RoadView::paintEvent(QPaintEvent*) {
         const QPointF c(pr.xOf(it.d, w), pr.yOf(it.d));
 
         const double spriteW = v.width * pr.scale(it.d);
-        const double spriteH = spriteW * carStyle(v.id, false).rearAspect;
+        const double spriteH = spriteW * carArt(v.id).aspect;
         const QRectF body(c.x() - spriteW / 2.0, c.y() - spriteH * 0.98,
                           spriteW, spriteH);
-        const bool changing = (v.lcState == LaneChangeState::Changing);
 
         if (&v == lead) {
             const double margin = std::clamp(spriteW * 0.10, 1.0, 8.0);
@@ -602,14 +417,16 @@ void RoadView::paintEvent(QPaintEvent*) {
                                std::clamp(spriteW * 0.22, 2.0, 12.0));
         }
 
-        drawRearCar(p, body, v.id, false, changing);
+        drawRearCar(p, body, v);
 
         if (&v == lead) {
-            p.setFont(uiFont(12, true));
-            const double labelWidth = p.fontMetrics().horizontalAdvance(gap) + 18.0;
-            const QRectF label(c.x() - labelWidth / 2.0, body.top() - 34.0,
-                               labelWidth, 23.0);
-            drawGlassCard(p, label, 10.0);
+            p.setFont(uiFont(H >= 750 ? 22 : 17, true));
+            const double labelWidth = p.fontMetrics().horizontalAdvance(gap) + 34.0;
+            const double labelHeight = H >= 750 ? 44 : 35;
+            const QRectF label(std::clamp(c.x() - labelWidth / 2, 8., W - labelWidth - 8.),
+                               std::max(dash.bottom() + 9, body.top() - labelHeight - 18),
+                               labelWidth, labelHeight);
+            drawGlassCard(p, label, 15.0);
             p.setPen(gapTextColor);
             p.drawText(label, Qt::AlignCenter, gap);
         }
@@ -617,7 +434,7 @@ void RoadView::paintEvent(QPaintEvent*) {
 
     // 本车和周围车辆都以车尾接地点定位，使用相同的透视比例。
     const double egoW = egoWidthMeters * pr.scale(egoRearDepth);
-    const double egoH = egoW * carStyle(0, true).rearAspect;
+    const double egoH = egoW * carArt(0).aspect;
     const QPointF egoPt(pr.xOf(egoRearDepth, egoWorldW),
                         pr.yOf(egoRearDepth) - egoH * 0.48);
     const QRectF egoBody(egoPt.x() - egoW / 2.0, egoPt.y() - egoH / 2.0,
@@ -628,17 +445,7 @@ void RoadView::paintEvent(QPaintEvent*) {
                           : brakeLight_ + (targetBrake - brakeLight_) * (1.0 - std::exp(-elapsed / 0.13));
 
     if (ego) {
-        drawRearCar(p, egoBody, 0, true,
-                    ego->lcState == LaneChangeState::Changing, brakeLight_);
-        // EGO 徽标
-        p.setFont(uiFont(10, true));
-        const QString tag = QStringLiteral("EGO");
-        const double bw = p.fontMetrics().horizontalAdvance(tag) + 16.0;
-        const QRectF badge(egoPt.x() - bw / 2.0, egoBody.top() - 22.0, bw, 17.0);
-        p.setPen(Qt::NoPen);
-        drawGlassCard(p, badge, 8.0);
-        p.setPen(theme::kText);
-        p.drawText(badge, Qt::AlignCenter, tag);
+        drawRearCar(p, egoBody, *ego, brakeLight_);
     } else {
         p.setPen(theme::kDanger);
         p.setFont(uiFont(13, true));
@@ -646,57 +453,46 @@ void RoadView::paintEvent(QPaintEvent*) {
                    Qt::AlignCenter, QStringLiteral("ego 已驶出道路"));
     }
 
-    // ---------- 顶部仪表：车速、车距和换道状态 ----------
     if (ego) {
-        const QRectF dash(W / 2.0 - 142.0, 12.0, 284.0, 80.0);
-        drawGlassCard(p, dash, 19.0);
-
-        const double center = dash.center().x();
-        const QRectF left(dash.left() + 8.0, dash.top(), 78.0, 80.0);
-        const QRectF right(dash.right() - 86.0, dash.top(), 78.0, 80.0);
-        p.setFont(uiFont(11));
-        p.setPen(theme::kTextDim);
-        p.drawText(left.translated(0, 15).adjusted(0, 0, 0, -60),
-                   Qt::AlignCenter, QStringLiteral("前车间距"));
-        p.drawText(right.translated(0, 15).adjusted(0, 0, 0, -60),
-                   Qt::AlignCenter, QStringLiteral("换道状态"));
-        p.drawText(QRectF(center - 45, dash.top() + 56, 90, 16),
-                   Qt::AlignCenter, QStringLiteral("km/h"));
-
-        p.setFont(uiFont(14, true));
-        p.setPen(gapTextColor);
-        p.drawText(left.translated(0, 37).adjusted(0, 0, 0, -56), Qt::AlignCenter, gap);
-        p.setPen(ego->lcState == LaneChangeState::Changing ? theme::kWarn : theme::kText);
-        p.drawText(right.translated(0, 37).adjusted(0, 0, 0, -56),
-                   Qt::AlignCenter, stateText(ego->lcState));
-        p.setFont(uiFont(39, true));
+        drawGlassCard(p, dash, 28);
+        const double mid = dash.center().y();
+        p.setPen(QPen(QColor("#88B9E5"), 1));
+        p.drawLine(QPointF(pr.cx, mid - 21), QPointF(pr.cx, mid + 21));
         p.setPen(theme::kText);
-        p.drawText(QRectF(center - 48, dash.top() + 5, 96, 51), Qt::AlignCenter,
+        p.setFont(uiFont(hudWidth < 300 ? 36 : 51, true));
+        p.drawText(dash.adjusted(6, 0, -hudWidth / 2 - 54, 0), Qt::AlignCenter,
                    QString::number(ego->v * 3.6, 'f', 0));
-    }
+        p.setFont(uiFont(14, true));
+        p.drawText(QPointF(pr.cx - 54, mid + 16), QStringLiteral("km/h"));
+        p.setPen(QPen(theme::kText, 2, Qt::SolidLine, Qt::RoundCap));
+        for (int side : {-1, 1})
+            p.drawLine(QPointF(pr.cx + 28 + side * 9, mid - 11),
+                       QPointF(pr.cx + 28 + side * 14, mid + 11));
+        p.setBrush(theme::kText);
+        p.drawRoundedRect(QRectF(pr.cx + 24, mid - 8, 8, 16), 3, 3);
+        p.fillRect(QRectF(pr.cx + 25, mid - 5, 6, 3), Qt::white);
+        p.fillRect(QRectF(pr.cx + 25, mid + 3, 6, 2), Qt::white);
+        p.setFont(uiFont(hudWidth < 300 ? 13 : 18, true));
+        p.setPen(ego->lcState == LaneChangeState::Changing ? theme::kWarn : theme::kText);
+        p.drawText(dash.adjusted(hudWidth / 2 + 45, 0, -9, 0), Qt::AlignCenter, stateText(ego->lcState));
 
-    // ---------- 右上角：智能车周围的实时俯视图 ----------
-    if (ego) {
         constexpr double ahead = 60.0;
         constexpr double behind = 20.0;
-        const QRectF card(W - 190.0, 98.0, 174.0, 242.0);
-        drawGlassCard(p, card, 18.0);
-
-        p.setFont(uiFont(13, true));
+        const QRectF card(W - mapWidth - 20, 18, mapWidth, std::min(H * .435, 356.));
+        drawGlassCard(p, card, 25);
+        const QRectF heading = card.adjusted(15, 0, -15, 42 - card.height());
+        p.setFont(uiFont(14, true));
         p.setPen(theme::kText);
-        p.drawText(card.adjusted(12, 7, -12, -216), Qt::AlignVCenter,
-                   QStringLiteral("实时俯视图"));
-        p.setFont(uiFont(10));
+        p.drawText(heading, Qt::AlignVCenter, QStringLiteral("实时俯视图"));
+        p.setFont(uiFont(12));
         p.setPen(theme::kTextDim);
-        p.drawText(card.adjusted(12, 7, -12, -216),
-                   Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("↑ 行驶方向"));
-
-        const QRectF map = card.adjusted(12, 36, -12, -26);
+        p.drawText(heading, Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("↑ 行驶方向"));
+        const QRectF map = card.adjusted(14, 43, -14, -37);
         QPainterPath mapClip;
         mapClip.addRoundedRect(map, 8.0, 8.0);
         p.save();
         p.setClipPath(mapClip);
-        p.fillRect(map, QColor("#334862"));
+        p.fillRect(map, QColor("#AECFF0"));
 
         const double lanePixels = map.width() / laneCount;
         const double pixelsPerMeter = map.height() / (ahead + behind);
@@ -706,8 +502,8 @@ void RoadView::paintEvent(QPaintEvent*) {
         const double roadTop = std::max(map.top(), mapY(roadLength));
         const double roadBottom = std::min(map.bottom(), mapY(0.0));
         p.fillRect(QRectF(map.left(), roadTop, map.width(), roadBottom - roadTop),
-                   QColor("#465D79"));
-        p.setPen(QPen(QColor(225, 237, 250, 145), 1.0, Qt::DashLine));
+                   QColor("#7EB9EA"));
+        p.setPen(QPen(Qt::white, 1.5, Qt::DashLine));
         for (int lane = 1; lane < laneCount; ++lane) {
             const double x = map.left() + lane * lanePixels;
             p.drawLine(QPointF(x, roadTop + 4.0), QPointF(x, roadBottom - 4.0));
@@ -719,50 +515,69 @@ void RoadView::paintEvent(QPaintEvent*) {
         if (lead && gapMeters > 0.0) {
             const QPointF start(mapX(*ego), mapY(ego->x));
             const QPointF end(mapX(*lead), mapY(lead->rearX()));
-            p.setPen(QPen(gapColor, 1.3));
+            p.setPen(QPen(gapTextColor, 2));
             p.drawLine(start, end);
             p.drawLine(start + QPointF(-5, 0), start + QPointF(5, 0));
             if (end.y() >= map.top())
                 p.drawLine(end + QPointF(-5, 0), end + QPointF(5, 0));
         }
 
-        const auto drawCar = [&](const Vehicle& vehicle, bool highlighted) {
+        const auto drawCar = [&](const Vehicle& vehicle) {
             if (vehicle.x < ego->x - behind || vehicle.rearX() > ego->x + ahead)
                 return;
-            const double carHeight = vehicle.length * pixelsPerMeter;
-            const double carWidth = vehicle.width * pixelsPerMeter * 1.8;
-            const QRectF body(mapX(vehicle) - carWidth / 2.0, mapY(vehicle.x),
+            // 图标放大以便辨认，车距仍按车头和前车尾部的实际坐标计算。
+            const double carHeight = vehicle.length * pixelsPerMeter * 1.5;
+            const double carWidth = carHeight * .62;
+            const QRectF body(mapX(vehicle) - carWidth / 2.0, mapY(vehicle.x) - carHeight / 6,
                               carWidth, carHeight);
-            drawTopCar(p, body, vehicle.id, highlighted);
+            const auto& art = carArt(vehicle.id).top;
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(17, 69, 127, 70));
+            p.drawRoundedRect(body.translated(0, 1.5), 4, 4);
+            p.drawPixmap(body, art, art.rect());
             if (&vehicle == lead)
                 drawCornerBrackets(p, body.adjusted(-2, -2, 2, 2), gapColor, 3.0);
         };
         for (const auto& entry : road_->vehicles) {
             if (entry.second.id != ego->id)
-                drawCar(entry.second, false);
+                drawCar(entry.second);
         }
-        drawCar(*ego, true);
+        drawCar(*ego);
         p.restore();
 
+        const QRectF footer = card.adjusted(10, card.height() - 37, -10, 0);
+        p.setFont(uiFont(12));
         p.setPen(theme::kTextDim);
-        p.drawText(card.adjusted(12, 218, -12, -4), Qt::AlignVCenter,
-                   QStringLiteral("前 60 m · 后 20 m"));
-        p.setFont(uiFont(11, true));
+        const bool gapOnMap = lead && gapMeters > 12 && gapMeters < ahead && mapWidth >= 200
+                            && ego->lcState == LaneChangeState::Keep && lead->lcState == LaneChangeState::Keep;
+        p.drawText(footer, gapOnMap ? Qt::AlignCenter : Qt::AlignVCenter,
+                   mapWidth < 200 ? QStringLiteral("前 60 · 后 20 m") : QStringLiteral("前 60 m · 后 20 m"));
+        p.setFont(uiFont(13, true));
         p.setPen(gapTextColor);
-        p.drawText(card.adjusted(12, 218, -12, -4), Qt::AlignRight | Qt::AlignVCenter, gap);
+        if (gapOnMap) {
+            const double centerY = mapY(ego->x + gapMeters / 2);
+            const double x = mapX(*ego) > map.center().x() + 5 ? mapX(*ego) - 77 : mapX(*ego) + 6;
+            const QRectF badge(x, centerY - 13, 71, 26);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(255, 255, 255, 227));
+            p.drawRoundedRect(badge, 13, 13);
+            p.setPen(gapTextColor);
+            p.drawText(badge, Qt::AlignCenter, gap);
+        } else {
+            p.drawText(footer, Qt::AlignRight | Qt::AlignVCenter, gap);
+        }
     }
 
-    // ---------- 底部浮动：全路段概览卡 ----------
-    const QRectF miniCard(16.0, H - 66.0, W - 32.0, 52.0);
-    drawGlassCard(p, miniCard, 16.0);
+    const QRectF miniCard(30., H - 91., W - 60., 66.);
+    drawGlassCard(p, miniCard, 22.0);
 
-    const double trackY = miniCard.bottom() - 14.0;
+    const double trackY = miniCard.bottom() - 18.0;
     const double x0 = miniCard.left() + 18.0;
     const double x1 = miniCard.right() - 18.0;
     const double trackW = x1 - x0;
 
     p.setPen(Qt::NoPen);
-    p.setBrush(QColor(214, 224, 238));
+    p.setBrush(QColor(149, 193, 230));
     p.drawRoundedRect(QRectF(x0, trackY - 3.0, trackW, 6.0), 3.0, 3.0);
 
     // 视窗高亮
@@ -789,44 +604,19 @@ void RoadView::paintEvent(QPaintEvent*) {
             p.drawEllipse(d, 3.8, 3.8);
         } else {
             p.setPen(Qt::NoPen);
-            p.setBrush(QColor(150, 166, 188));
+            p.setBrush(QColor(34, 99, 170));
             p.drawEllipse(d, 2.3, 2.3);
         }
     }
 
-    p.setFont(uiFont(10));
+    p.setFont(uiFont(14));
     p.setPen(theme::kTextDim);
-    p.drawText(QPointF(x0, miniCard.top() + 16.0),
+    p.drawText(QPointF(x0, miniCard.top() + 26.0),
                QStringLiteral("全路段 0–%1 m").arg(roadLength, 0, 'f', 0));
     const QString info = QStringLiteral("视窗 %1 m · 起点 %2 m")
                              .arg(viewLen, 0, 'f', 0)
                              .arg(viewStart, 0, 'f', 0);
     p.drawText(QPointF(x1 - p.fontMetrics().horizontalAdvance(info),
-                       miniCard.top() + 16.0),
+                       miniCard.top() + 26.0),
                info);
-
-    // ---------- 暂停遮罩 ----------
-    if (paused_) {
-        p.fillRect(rect(), QColor(226, 237, 250, 52));
-
-        const QString t1 = QStringLiteral("已暂停");
-        const QString t2 = QStringLiteral("按空格或点击「开始」继续仿真");
-        p.setFont(uiFont(15, true));
-        const int w1 = p.fontMetrics().horizontalAdvance(t1);
-        p.setFont(uiFont(11));
-        const int w2 = p.fontMetrics().horizontalAdvance(t2);
-        const double pw = std::max(w1, w2) + 56.0;
-        const QRectF pill(W / 2.0 - pw / 2.0, H * 0.42, pw, 62.0);
-
-        drawGlassCard(p, pill, 18.0);
-
-        p.setFont(uiFont(15, true));
-        p.setPen(theme::kText);
-        p.drawText(QRectF(pill.left(), pill.top() + 9.0, pill.width(), 22.0),
-                   Qt::AlignCenter, t1);
-        p.setFont(uiFont(11));
-        p.setPen(theme::kTextDim);
-        p.drawText(QRectF(pill.left(), pill.top() + 33.0, pill.width(), 18.0),
-                   Qt::AlignCenter, t2);
-    }
 }

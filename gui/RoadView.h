@@ -14,7 +14,7 @@ public:
 
     void setRoad(const Road* road);      // 绑定要显示的道路（不持有所有权）
     void setViewLength(double meters);   // 一屏显示的纵向世界长度（米）
-    void setPaused(bool paused);         // 暂停时叠加遮罩
+    void setPaused(bool paused);         // 暂停时同步刹车灯状态
 
 protected:
     void paintEvent(QPaintEvent* event) override;

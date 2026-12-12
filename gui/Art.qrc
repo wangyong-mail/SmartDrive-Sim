@@ -1,0 +1,19 @@
+<RCC>
+    <qresource prefix="/">
+        <file>assets/ego-top.png</file>
+        <file>assets/ego.png</file>
+        <file>assets/frost.png</file>
+        <file>assets/hatch-top.png</file>
+        <file>assets/hatch.png</file>
+        <file>assets/mountains.png</file>
+        <file>assets/sedan-top.png</file>
+        <file>assets/sedan.png</file>
+        <file>assets/sky.png</file>
+        <file>assets/suv-top.png</file>
+        <file>assets/suv.png</file>
+        <file>assets/truck-top.png</file>
+        <file>assets/truck.png</file>
+        <file>assets/van-top.png</file>
+        <file>assets/van.png</file>
+    </qresource>
+</RCC>

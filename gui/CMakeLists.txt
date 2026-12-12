@@ -5,6 +5,7 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
 set(GUI_SOURCES
+    Art.qrc
     main.cpp
     MainWindow.cpp
     RoadView.cpp

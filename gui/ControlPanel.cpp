@@ -1,13 +1,20 @@
 #include "ControlPanel.h"
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QEvent>
 #include <QFont>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QListView>
+#include <QPainter>
+#include <QPainterPath>
+#include <QStyleOptionSlider>
+#include <QVariantAnimation>
 #include <QPushButton>
+#include <QScreen>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QTableWidget>
@@ -20,14 +27,225 @@
 
 namespace {
 
+class MotionButton final : public QPushButton {
+public:
+    enum Action { Play, Pause, Step, Reset, Default };
+
+    MotionButton(const QString& text, Action action) : QPushButton(text), action_(action) {
+        setCursor(Qt::PointingHandCursor);
+        setFixedHeight(action == Default ? 30 : 50);
+        setMinimumWidth(action == Default ? 82 : 76);
+        connect(&motion_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+            scale_ = value.toSizeF();
+            update();
+        });
+        connect(this, &QPushButton::pressed, this, [this] {
+            animate(80, {{1, QSizeF(1.035, .82)}});
+        });
+        connect(this, &QPushButton::released, this, [this] {
+            animate(330, {{.12, QSizeF(1.035, .82)}, {.38, QSizeF(.94, 1.12)},
+                          {.62, QSizeF(1.025, .96)}, {.82, QSizeF(.99, 1.02)}, {1, QSizeF(1, 1)}});
+        });
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const bool primary = (action_ == Play || action_ == Pause) && isEnabled();
+        const bool hover = underMouse() && isEnabled();
+        p.translate(width() * .5, height() * .5);
+        p.scale(scale_.width(), scale_.height());
+        const QRectF pill(-width() * .5 + 4, -height() * .5 + 5, width() - 8, height() - 10);
+        const double r = pill.height() / 2;
+        if (primary) {
+            p.setPen(Qt::NoPen);
+            QLinearGradient fill(0, -r, 0, r);
+            fill.setColorAt(0, hover ? QColor("#42ACFF") : QColor("#2694FF"));
+            fill.setColorAt(1, QColor("#096AE0"));
+            p.setBrush(fill);
+            p.drawRoundedRect(pill, r, r);
+        } else if (action_ != Default) {
+            theme::drawGlassCard(p, pill, r);
+        }
+        if (hasFocus() || hover) {
+            p.setPen(QPen(primary ? Qt::white : theme::kAccent, 1.3));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(pill, r, r);
+        }
+        const QColor ink = primary ? Qt::white : isEnabled() ? theme::kText : QColor("#6897BF");
+        p.setPen(ink);
+        QFont label = font();
+        label.setBold(action_ != Default);
+        p.setFont(label);
+        if (action_ == Default) {
+            p.drawText(pill, Qt::AlignCenter, text());
+            return;
+        }
+        p.drawText(pill.adjusted(20, 0, 0, 0), Qt::AlignCenter, text());
+        p.translate(-19, 0);
+        p.setBrush(ink);
+        p.setPen(Qt::NoPen);
+        if (action_ == Pause) {
+            for (int x : {-5, 2}) p.drawRoundedRect(QRectF(x, -6, 3, 12), 1.5, 1.5);
+        } else if (action_ == Reset) {
+            p.drawPolygon(QPolygonF{{-8,-7}, {-8,-1}, {-2,-1}});
+            p.setPen(QPen(ink, 1.7, Qt::SolidLine, Qt::RoundCap));
+            p.drawArc(QRectF(-6, -6, 12, 12), -135 * 16, 275 * 16);
+        } else {
+            p.drawPolygon(QPolygonF{{-5,-7}, {5,0}, {-5,7}});
+            if (action_ == Step) p.drawRect(QRectF(6, -6, 2, 12));
+        }
+    }
+
+private:
+    void animate(int duration, QVariantAnimation::KeyValues frames) {
+        motion_.stop();
+        frames.prepend({0, scale_});
+        motion_.setKeyValues(frames);
+        motion_.setDuration(duration);
+        motion_.start();
+    }
+
+    Action action_;
+    QSizeF scale_{1, 1};
+    QVariantAnimation motion_;
+};
+
+class ParameterSlider final : public QSlider {
+public:
+    ParameterSlider() : QSlider(Qt::Horizontal) {
+        focus_.setDuration(180);
+        focus_.setStartValue(0.);
+        focus_.setEndValue(1.);
+        focus_.setEasingCurve(QEasingCurve::OutCubic);
+        connect(&focus_, &QVariantAnimation::valueChanged, this, [this] { update(); });
+        connect(this, &QSlider::sliderPressed, this, [this] {
+            focus_.setDirection(QAbstractAnimation::Forward);
+            focus_.start();
+        });
+        connect(this, &QSlider::sliderReleased, this, [this] {
+            focus_.setDirection(QAbstractAnimation::Backward);
+            focus_.start();
+        });
+    }
+
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        const double t = focus_.currentValue().toDouble();
+        if (t > 0) {
+            QStyleOptionSlider option;
+            initStyleOption(&option);
+            const auto handle = style()->subControlRect(QStyle::CC_Slider, &option,
+                                                         QStyle::SC_SliderHandle, this);
+            QPainter p(this);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(31, 142, 255, qRound(72 * t)));
+            p.drawEllipse(QPointF(handle.center()), 9 + 3 * t, 9 + 3 * t);
+        }
+        QSlider::paintEvent(event);
+    }
+
+private:
+    QVariantAnimation focus_;
+};
+
+class ScenarioBox final : public QComboBox {
+public:
+    ScenarioBox() {
+        setView(new QListView);
+        setFixedSize(142, 34);
+        setCursor(Qt::PointingHandCursor);
+        view()->window()->installEventFilter(this);
+        reveal_.setStartValue(0.0);
+        reveal_.setEndValue(1.0);
+        reveal_.setDuration(240);
+        reveal_.setEasingCurve(QEasingCurve::OutCubic);
+        connect(&reveal_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+            progress_ = value.toDouble();
+            update();
+            QWidget* popup = view()->window();
+            if (popup->isVisible()) {
+                popup->setMask(menuShape(popup->width()));
+            } else if (closing_) {
+                closing_->setMask(menuShape(closing_->width()));
+                if (progress_ == 0) closing_->hide();
+            }
+        });
+    }
+
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        QComboBox::paintEvent(event);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.translate(width() - 20, height() / 2);
+        p.rotate(180 * progress_);
+        p.setPen(QPen(theme::kText, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPolyline(QPolygonF{{-5,-2}, {0,3}, {5,-2}});
+    }
+
+    void showPopup() override {
+        if (closing_) closing_->hide();
+        QComboBox::showPopup();
+        QWidget* popup = view()->window();
+        if (!popup->isVisible()) return;
+        const QPoint below = mapToGlobal(QPoint(0, height() + 5));
+        if (below.y() + popup->height() <= screen()->availableGeometry().bottom())
+            popup->move(below);
+        popup->setMask(menuShape(popup->width()));
+        reveal_.setDirection(QAbstractAnimation::Forward);
+        reveal_.start();
+    }
+
+    bool eventFilter(QObject* obj, QEvent* event) override {
+        // 原生列表负责选择、Esc 和焦点。关闭时只收起快照，立即释放鼠标。
+        if (event->type() == QEvent::Hide && obj == view()->window()) {
+            if (progress_ == 0) {
+                reveal_.stop();
+                return QComboBox::eventFilter(obj, event);
+            }
+            QWidget* popup = view()->window();
+            popup->clearMask();
+            if (!closing_) {
+                closing_ = new QLabel(window());
+                closing_->setAttribute(Qt::WA_TransparentForMouseEvents);
+                closing_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+            }
+            closing_->setPixmap(popup->grab());
+            closing_->move(window()->mapFromGlobal(popup->pos()));
+            closing_->setFixedSize(popup->size());
+            closing_->setMask(menuShape(popup->width()));
+            closing_->show();
+            closing_->raise();
+            reveal_.setDirection(QAbstractAnimation::Backward);
+            reveal_.start();
+        }
+        return QComboBox::eventFilter(obj, event);
+    }
+
+private:
+    QRegion menuShape(int width) const {
+        const int height = std::max(1, qRound(view()->window()->height() * progress_));
+        QPainterPath outline;
+        outline.addRoundedRect(0, 0, width, height, 14, 14);
+        return QRegion(outline.toFillPolygon().toPolygon());
+    }
+    QLabel* closing_ = nullptr;
+    QVariantAnimation reveal_;
+    double progress_ = 0;
+};
+
+
 // 卡片：标题行（可放右侧小按钮）+ 内容区
 QFrame* makeCard(const QString& title, QVBoxLayout*& bodyOut,
                  QWidget* headerExtra = nullptr) {
-    auto* card = new QFrame;
+    auto* card = new theme::GlassPanel;
     card->setObjectName("card");
 
     auto* outer = new QVBoxLayout(card);
-    outer->setContentsMargins(12, 10, 12, 12);
+    outer->setContentsMargins(18, 13, 18, 15);
     outer->setSpacing(8);
 
     auto* head = new QHBoxLayout;
@@ -44,23 +262,20 @@ QFrame* makeCard(const QString& title, QVBoxLayout*& bodyOut,
     return card;
 }
 
-// 指标块：大数字 + 小标题
-QFrame* makeKpiTile(const QString& caption, QLabel** valueOut) {
+QFrame* makeKpiTile(const QString& caption, const QString& unit, QLabel*& value) {
     auto* tile = new QFrame;
-    tile->setObjectName("kpi");
-
-    auto* lay = new QVBoxLayout(tile);
-    lay->setContentsMargins(10, 5, 10, 6);
-    lay->setSpacing(0);
-
-    auto* value = new QLabel("—");
+    auto* layout = new QVBoxLayout(tile);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto* row = new QHBoxLayout;
+    value = new QLabel("—");
     value->setObjectName("kpiValue");
-    auto* cap = new QLabel(caption);
-    cap->setObjectName("kpiCaption");
-
-    lay->addWidget(value);
-    lay->addWidget(cap);
-    *valueOut = value;
+    row->addWidget(value, 0, Qt::AlignBaseline);
+    row->addWidget(new QLabel(unit), 0, Qt::AlignBaseline);
+    row->addStretch();
+    layout->addLayout(row);
+    auto* label = new QLabel(caption);
+    label->setObjectName("kpiCaption");
+    layout->addWidget(label);
     return tile;
 }
 
@@ -82,67 +297,62 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
     setMinimumWidth(400);
 
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(0, 0, 4, 0);
-    root->setSpacing(10);
+    root->setContentsMargins(0, 0, 0, 16);
+    root->setSpacing(14);
 
-    // ---------- 运行控制 ----------
+    auto* sceneBox = new QWidget;
+    auto* sceneRow = new QHBoxLayout(sceneBox);
+    sceneRow->setContentsMargins(0, 0, 0, 0);
+    sceneRow->setSpacing(12);
+    sceneRow->addWidget(new QLabel("场景"));
+    scenario_ = new ScenarioBox;
+    // 场景列表来自 Scenario 工厂（内核），界面不再自己罗列/维护场景名
+    for (int i = 0; i < Scenario::count(); ++i)
+        scenario_->addItem(QString::fromUtf8(Scenario::name(Scenario::byIndex(i))));
+    sceneRow->addWidget(scenario_);
     QVBoxLayout* runBody = nullptr;
-    auto* runCard = makeCard("运行控制", runBody);
-
+    auto* runCard = makeCard("运行控制", runBody, sceneBox);
+    runCard->setMinimumHeight(129);
     auto* btnRow = new QHBoxLayout;
-    btnRow->setSpacing(8);
-    btnStart_ = new QPushButton("开始");
-    btnStart_->setObjectName("primary");
-    btnPause_ = new QPushButton("暂停");
-    auto* btnStep = new QPushButton("单步");
-    auto* btnReset = new QPushButton("重置");
-    for (QPushButton* b : {btnStart_, btnPause_, btnStep, btnReset}) {
-        b->setCursor(Qt::PointingHandCursor);
-        btnRow->addWidget(b);
-    }
+    btnRow->setSpacing(4);
+    btnStart_ = new MotionButton("开始", MotionButton::Play);
+    btnPause_ = new MotionButton("暂停", MotionButton::Pause);
+    QPushButton* btnStep = new MotionButton("单步", MotionButton::Step);
+    QPushButton* btnReset = new MotionButton("重置", MotionButton::Reset);
+    for (auto* button : {btnStart_, btnPause_, btnStep, btnReset})
+        btnRow->addWidget(button, 1);
     btnStart_->setToolTip("启动仿真（空格）");
     btnPause_->setToolTip("暂停仿真（空格）");
     btnStep->setToolTip("单步推进一个时间步（Ctrl+→）");
     btnReset->setToolTip("回到初始状态并清空计时（Ctrl+R）");
     runBody->addLayout(btnRow);
 
-    auto* sceneRow = new QHBoxLayout;
-    sceneRow->setSpacing(8);
-    auto* sceneLabel = new QLabel("场景");
-    sceneLabel->setObjectName("fieldLabel");
-    scenario_ = new QComboBox;
-    // 场景列表来自 Scenario 工厂（内核），界面不再自己罗列/维护场景名
-    for (int i = 0; i < Scenario::count(); ++i)
-        scenario_->addItem(QString::fromUtf8(Scenario::name(Scenario::byIndex(i))));
-    scenario_->setToolTip("场景布局由内核 Scenario 模块统一定义（道路环境组维护）");
-    sceneRow->addWidget(sceneLabel);
-    sceneRow->addWidget(scenario_, 1);
-    runBody->addLayout(sceneRow);
     root->addWidget(runCard);
 
-    // ---------- 运行指标 ----------
-    QVBoxLayout* kpiBody = nullptr;
-    auto* kpiCard = makeCard("运行指标", kpiBody);
-    auto* kpiGrid = new QGridLayout;
-    kpiGrid->setHorizontalSpacing(8);
-    kpiGrid->setVerticalSpacing(6);
-    kpiGrid->addWidget(makeKpiTile("在途车辆 / 辆", &lblCount_), 0, 0);
-    kpiGrid->addWidget(makeKpiTile("平均速度 / m·s⁻¹", &lblAvgV_), 0, 1);
-    kpiGrid->addWidget(makeKpiTile("换道次数", &lblLC_), 1, 0);
-    kpiGrid->addWidget(makeKpiTile("仿真时间 / s", &lblTime_), 1, 1);
-    kpiBody->addLayout(kpiGrid);
+    auto* kpiCard = new theme::GlassPanel;
+    auto* metrics = new QHBoxLayout(kpiCard);
+    metrics->setContentsMargins(23, 20, 20, 20);
+    metrics->setSpacing(20);
+    auto addDivider = [metrics]() {
+        auto* line = new QFrame;
+        line->setObjectName("kpiDivider");
+        line->setFixedSize(1, 51);
+        metrics->addWidget(line);
+    };
+    metrics->addWidget(makeKpiTile("在途车辆", "辆", lblCount_), 3);
+    addDivider();
+    metrics->addWidget(makeKpiTile("平均速度", "m/s", lblAvgV_), 5);
+    addDivider();
+    metrics->addWidget(makeKpiTile("换道次数", "次", lblLC_), 3);
     root->addWidget(kpiCard);
 
-    // ---------- 参数调节 ----------
-    auto* btnDefault = new QPushButton("恢复默认");
-    btnDefault->setObjectName("tiny");
-    btnDefault->setCursor(Qt::PointingHandCursor);
+    auto* btnDefault = new MotionButton("恢复默认", MotionButton::Default);
     QVBoxLayout* prmBody = nullptr;
     auto* prmCard = makeCard("IDM / MOBIL 参数", prmBody, btnDefault);
 
     auto* prmGrid = new QGridLayout;
     prmGrid->setHorizontalSpacing(10);
-    prmGrid->setVerticalSpacing(4);
+    prmGrid->setVerticalSpacing(6);
     prmGrid->setColumnStretch(1, 1);
     int r = 0;
     addParamRow(prmGrid, r++, pT_, "车头时距 T",
@@ -173,9 +383,9 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
 
     table_ = new QTableWidget(0, 6);
     table_->setHorizontalHeaderLabels(
-        {"ID", "车道", "x(m)", "v(m/s)", "间距", "状态"});
+        {"ID", "车道", "x(m)", "v(m/s)", "间距(m)", "状态"});
     table_->verticalHeader()->setVisible(false);
-    table_->verticalHeader()->setDefaultSectionSize(26);
+    table_->verticalHeader()->setDefaultSectionSize(28);
     table_->setShowGrid(false);
     table_->setAlternatingRowColors(true);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -192,9 +402,9 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
     table_->setColumnWidth(1, 52);
     table_->setColumnWidth(2, 66);
     table_->setColumnWidth(3, 66);
-    table_->setColumnWidth(4, 62);
-    table_->setMinimumHeight(236);  // 约 9 行可见，车多时靠内部滚动
-    table_->setToolTip("蓝色行 = 智能车 ego（id 0）");
+    table_->setColumnWidth(4, 70);
+    table_->setMinimumHeight(146);
+    table_->setToolTip("蓝点表示本车（ID 0）");
     tblBody->addWidget(table_);
     root->addWidget(tblCard, 1);
 
@@ -223,7 +433,7 @@ void ControlPanel::addParamRow(QGridLayout* grid, int row, ParamRow& rowRef,
     label->setObjectName("fieldLabel");
     label->setToolTip(tip);
 
-    auto* slider = new QSlider(Qt::Horizontal);
+    auto* slider = new ParameterSlider;
     slider->setRange(static_cast<int>(std::lround(min * 100.0)),
                      static_cast<int>(std::lround(max * 100.0)));
     slider->setSingleStep(static_cast<int>(std::lround(step * 100.0)));
@@ -237,7 +447,7 @@ void ControlPanel::addParamRow(QGridLayout* grid, int row, ParamRow& rowRef,
     spin->setSingleStep(step);
     spin->setDecimals(decimals);
     spin->setValue(value);
-    spin->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    spin->setAlignment(Qt::AlignCenter);
     spin->setFixedWidth(64);
     spin->setButtonSymbols(QAbstractSpinBox::NoButtons);  // 箭头隐藏，靠滑杆拖
 
@@ -327,7 +537,7 @@ void ControlPanel::setRunning(bool running) {
     btnPause_->setEnabled(running);
 }
 
-void ControlPanel::refresh(double simTime) {
+void ControlPanel::refresh(double) {
     if (sim_ == nullptr) return;
 
     // 收集并按 id 排序，保证表格行稳定
@@ -349,7 +559,7 @@ void ControlPanel::refresh(double simTime) {
         auto set = [&](int col, const QString& text,
                        const QColor& color = QColor()) {
             auto* item = new QTableWidgetItem(text);
-            item->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            item->setTextAlignment(Qt::AlignCenter);
             if (color.isValid()) item->setForeground(color);
             if (isEgo) {
                 QFont f = item->font();
@@ -360,7 +570,7 @@ void ControlPanel::refresh(double simTime) {
             table_->setItem(r, col, item);
         };
 
-        set(0, isEgo ? QStringLiteral("0 ★") : QString::number(v.id),
+        set(0, isEgo ? QStringLiteral("● 0") : QString::number(v.id),
             isEgo ? theme::kAccent : theme::kText);
         set(1, QString::number(v.lane));
         set(2, QString::number(v.x, 'f', 1));
@@ -381,7 +591,6 @@ void ControlPanel::refresh(double simTime) {
     }
 
     const int n = static_cast<int>(ids.size());
-    lblTime_->setText(QString::number(simTime, 'f', 1));
     lblCount_->setText(QString::number(n));
     lblLC_->setText(QString::number(laneChanges_));
     lblAvgV_->setText(QString::number(n > 0 ? speedSum / n : 0.0, 'f', 2));
