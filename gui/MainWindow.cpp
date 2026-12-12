@@ -23,63 +23,52 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     // 按屏幕可用区域自适应，避免窗口被任务栏/缩放裁掉
     if (const QScreen* scr = screen()) {
         const QRect avail = scr->availableGeometry();
-        resize(std::min(1480, avail.width() - 48),
-               std::min(940, avail.height() - 48));
+        resize(std::min(1600, avail.width() - 48),
+               std::min(900, avail.height() - 48));
     } else {
-        resize(1480, 940);
+        resize(1600, 900);
     }
 
     auto* root = new QWidget;
     root->setObjectName("root");
     auto* outer = new QVBoxLayout(root);
-    outer->setContentsMargins(0, 0, 0, 0);
-    outer->setSpacing(0);
+    outer->setContentsMargins(16, 14, 0, 0);
+    outer->setSpacing(14);
 
     // ---------- 顶部标题栏 ----------
-    auto* header = new QFrame;
-    header->setObjectName("header");
-    header->setFixedHeight(76);
+    auto* header = new theme::GlassPanel;
+    header->setFixedHeight(62);
     auto* hlay = new QHBoxLayout(header);
-    hlay->setContentsMargins(24, 12, 24, 12);
+    hlay->setContentsMargins(24, 0, 24, 0);
     hlay->setSpacing(18);
-
-    auto* titleBox = new QVBoxLayout;
-    titleBox->setSpacing(3);
     auto* title = new QLabel("SmartDrive-Sim");
     title->setObjectName("appTitle");
-    auto* subtitle =
-        new QLabel("智能汽车跟驰与换道仿真 · IDM + MOBIL · 3 车道 × 800 m");
+    hlay->addWidget(title);
+    auto* subtitle = new QLabel("智能汽车跟驰与换道仿真    /    IDM + MOBIL    /    3 车道 × 800 m");
     subtitle->setObjectName("appSub");
-    titleBox->addWidget(title);
-    titleBox->addWidget(subtitle);
-    hlay->addLayout(titleBox);
+    hlay->addWidget(subtitle, 0, Qt::AlignVCenter);
     hlay->addStretch(1);
-
-    chip_ = new QLabel("已暂停");
+    chip_ = new QLabel("●  已暂停");
     chip_->setObjectName("chip");
-    chip_->setProperty("state", "paused");
-    chip_->setAlignment(Qt::AlignCenter);
-    hlay->addWidget(chip_, 0, Qt::AlignVCenter);
-
-    auto* clockBox = new QVBoxLayout;
-    clockBox->setSpacing(0);
+    hlay->addWidget(chip_);
     auto* clockCaption = new QLabel("仿真时间");
     clockCaption->setObjectName("clockUnit");
-    clockCaption->setAlignment(Qt::AlignRight);
+    hlay->addWidget(clockCaption, 0, Qt::AlignVCenter);
     clock_ = new QLabel("0.0 s");
     clock_->setObjectName("clock");
-    clock_->setAlignment(Qt::AlignRight);
-    clockBox->addWidget(clockCaption);
-    clockBox->addWidget(clock_);
-    hlay->addLayout(clockBox);
+    clock_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    clock_->setMinimumWidth(70);
+    hlay->addWidget(clock_);
+    auto* top = new QHBoxLayout;
+    top->addWidget(header);
+    top->addSpacing(16);
+    top->setSpacing(0);
+    outer->addLayout(top);
 
-    outer->addWidget(header);
-
-    // ---------- 主体 ----------
     auto* body = new QWidget;
     auto* blay = new QHBoxLayout(body);
-    blay->setContentsMargins(16, 14, 16, 16);
-    blay->setSpacing(14);
+    blay->setContentsMargins(0, 0, 0, 0);
+    blay->setSpacing(0);
 
     panel_ = new ControlPanel;
     // 默认演示场景取「连续超车」（Scenario 列表最后一项），打开即是密集车流的观感
@@ -90,30 +79,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     panelScroll->setWidgetResizable(true);
     panelScroll->setFrameShape(QFrame::NoFrame);
     panelScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    panelScroll->setFixedWidth(446);
+    panelScroll->setFixedWidth(430);
+    panelScroll->viewport()->setAutoFillBackground(false);
+    panel_->setAutoFillBackground(false);
     blay->addWidget(panelScroll);
 
     view_ = new RoadView;
 
-    auto* viewCard = new QFrame;
-    viewCard->setObjectName("card");
-    auto* vlay = new QVBoxLayout(viewCard);
-    vlay->setContentsMargins(16, 12, 16, 12);
-    vlay->setSpacing(6);
-
-    auto* vhead = new QHBoxLayout;
-    vhead->setSpacing(10);
-    auto* vtitle = new QLabel("道路视图");
-    vtitle->setObjectName("viewTitle");
-    auto* vhint = new QLabel("2.5D 透视 · 后视视角 · 雷达环与路径箭头叠加");
-    vhint->setObjectName("viewHint");
-    vhead->addWidget(vtitle);
-    vhead->addStretch(1);
-    vhead->addWidget(vhint);
-    vlay->addLayout(vhead);
-    vlay->addWidget(view_, 1);
-
-    blay->addWidget(viewCard, 1);
+    blay->addWidget(view_, 1);
     outer->addWidget(body, 1);
 
     setCentralWidget(root);
@@ -288,8 +261,8 @@ void MainWindow::updateClock() {
 }
 
 void MainWindow::setChipState(bool running) {
-    chip_->setText(running ? QStringLiteral("运行中")
-                           : QStringLiteral("已暂停"));
+    chip_->setText(running ? QStringLiteral("●  运行中")
+                           : QStringLiteral("●  已暂停"));
     chip_->setProperty("state", running ? "running" : "paused");
     chip_->style()->unpolish(chip_);
     chip_->style()->polish(chip_);

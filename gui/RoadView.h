@@ -6,7 +6,7 @@
 class QPainter;
 
 // 道路 2.5D 透视视图：白蓝浅色智能座舱风格
-// 单点透视：天空远山 → 路肩沥青 → 车道线 → 路径箭头/雷达环 → 车辆（远→近）→ HUD/概览卡
+// 单点透视：天空远山 → 路肩沥青 → 车道线 → 车辆（远→近）→ HUD/概览卡
 class RoadView : public QWidget {
     Q_OBJECT
 public:
@@ -14,7 +14,7 @@ public:
 
     void setRoad(const Road* road);      // 绑定要显示的道路（不持有所有权）
     void setViewLength(double meters);   // 一屏显示的纵向世界长度（米）
-    void setPaused(bool paused);         // 暂停时叠加遮罩
+    void setPaused(bool paused);         // 暂停时同步刹车灯状态
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -24,11 +24,8 @@ private:
     double viewLength_ = 180.0;  // 可视窗口长度（米）
     bool paused_ = true;
 
-    // 运动动画时钟（仅在未暂停时累计），用于 ego 悬挂起伏、雷达脉冲、速度线
-    QElapsedTimer animClock_;
-    qint64 lastNanos_ = 0;
-    double animTime_ = 0.0;
-    bool clockStarted_ = false;
+    QElapsedTimer frameClock_;
+    double brakeLight_ = 0.0;
 
     // ego 累计行驶里程（按实际 x 积分），驱动路面滚动
     double traveled_ = 0.0;
