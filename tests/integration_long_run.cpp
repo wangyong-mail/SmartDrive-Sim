@@ -28,7 +28,6 @@ namespace {
 constexpr double kDuration = 120.0;
 constexpr double kMaxSpeed = 30.0;      // 场景表最高期望车速 27，留余量
 constexpr double kMaxDecel = 12.0;
-constexpr double kLength = 4.5;
 
 int g_failures = 0;
 
@@ -68,6 +67,10 @@ Stat runScenario(ScenarioKind kind, bool withArrivals, const char* label) {
 
     for (int s = 0; s < total; ++s) {
         sim.step(s * sim.dt);
+        if (!sim.collision.empty()) {
+            check(false, std::string(label) + sim.collision);
+            break;
+        }
         ++st.steps;
 
         std::string reason;
@@ -93,16 +96,16 @@ Stat runScenario(ScenarioKind kind, bool withArrivals, const char* label) {
                   std::string(label) + " 加速度超限 id=" + std::to_string(v.id) +
                       " a=" + std::to_string(v.a));
 
-            const Vehicle* lead = sim.road.leaderInLane(v.lane, v.x, v.id);
-            if (lead != nullptr) {
+            check(v.isEgo || v.lcState == LaneChangeState::Keep, "背景车主动换道");
+            auto checkLane = [&](int lane) {
+                const auto* lead = sim.road.leaderInLane(lane, v.x, v.id);
+                if (!lead) return;
                 const double gap = lead->rearX() - v.x;
-                if (gap < st.minGap) st.minGap = gap;
-                // 允许极小负值：同刻同车道插入时用 nextafter 微偏移，间距可能是 -length
-                check(gap > -kLength - 1e-6,
-                      std::string(label) + " 车体深度重叠 id=" + std::to_string(v.id) +
-                          " gap=" + std::to_string(gap));
-            }
-
+                st.minGap = std::min(st.minGap, gap);
+                check(gap >= 0, std::string(label) + " 车体重叠 id=" + std::to_string(v.id));
+            };
+            checkLane(v.lane);
+            if (v.crossing()) checkLane(v.targetLane);
             const bool changing = (v.lcState == LaneChangeState::Changing);
             if (changing && !wasChanging[v.id]) ++st.laneChanges;
             wasChanging[v.id] = changing;

@@ -1,4 +1,6 @@
 #include <cstdlib>
+#include <cmath>
+#include <stdexcept>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -38,11 +40,18 @@ bool parseScenario(const std::string& s, ScenarioKind& out) {
     // 也接受序号 0..count-1（与 Scenario::byIndex 一致）
     char* end = nullptr;
     const long idx = std::strtol(s.c_str(), &end, 10);
-    if (end != nullptr && *end == '\0' && idx >= 0 && idx < Scenario::count()) {
+    if (end != s.c_str() && *end == '\0' && idx >= 0 && idx < Scenario::count()) {
         out = Scenario::byIndex(static_cast<int>(idx));
         return true;
     }
     return false;
+}
+
+double number(const std::string& value) {
+    std::size_t used = 0;
+    const double n = std::stod(value, &used);
+    if (used != value.size() || !std::isfinite(n)) throw std::invalid_argument(value);
+    return n;
 }
 
 void printUsage(const char* exe) {
@@ -52,6 +61,7 @@ void printUsage(const char* exe) {
               << "  --duration <秒>          仿真时长（默认 120）\n"
               << "  --arrival-interval <秒>  到达事件间隔（默认 6；0 表示关闭到达事件）\n"
               << "  --out <路径>             轨迹 CSV 输出路径（默认 data/trajectory.csv）\n"
+              << "  --multi-agent            允许背景车主动换道（默认仅主车）\n"
               << "  --help                   显示本说明\n"
               << "\n示例：报告出图用的高密度数据\n"
               << "  " << exe << " --scenario dense --arrival-interval 2 --duration 120\n";
@@ -59,7 +69,8 @@ void printUsage(const char* exe) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
+    bool multiAgent = false;
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);   // 控制台按 UTF-8 输出，避免中文乱码
 #endif
@@ -82,6 +93,8 @@ int main(int argc, char** argv) {
         if (arg == "--help" || arg == "-h") {
             printUsage(argv[0]);
             return 0;
+        } else if (arg == "--multi-agent") {
+            multiAgent = true;
         } else if (arg == "--scenario") {
             const std::string v = nextValue("--scenario");
             if (!parseScenario(v, kind)) {
@@ -89,9 +102,9 @@ int main(int argc, char** argv) {
                 return 2;
             }
         } else if (arg == "--duration") {
-            duration = std::atof(nextValue("--duration").c_str());
+            duration = number(nextValue("--duration"));
         } else if (arg == "--arrival-interval") {
-            arrivalInterval = std::atof(nextValue("--arrival-interval").c_str());
+            arrivalInterval = number(nextValue("--arrival-interval"));
         } else if (arg == "--out") {
             outPath = nextValue("--out");
         } else {
@@ -100,8 +113,11 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (duration <= 0.0 || arrivalInterval < 0.0) {
-        std::cerr << "--duration 必须 > 0，--arrival-interval 必须 >= 0\n";
+    Simulation sim(800.0, 3, 3.5);
+    sim.multiAgent = multiAgent;
+    if (duration < sim.dt || duration / sim.dt > 2147483646 || arrivalInterval < 0 ||
+        (arrivalInterval > 0 && duration / arrivalInterval > 1000000) || outPath.empty()) {
+        std::cerr << "时长至少 0.2 s，到达间隔须非负，最多预排 100 万次到达，输出路径不能为空。\n";
         return 2;
     }
 
@@ -115,7 +131,6 @@ int main(int argc, char** argv) {
     const std::filesystem::path csvPath(outPath);
     if (csvPath.has_parent_path()) std::filesystem::create_directories(csvPath.parent_path());
 
-    Simulation sim(800.0, 3, 3.5);
     sim.seedScenarioOf(kind);
 
     // 到达事件演示：周期从道路起点驶入车辆，验证 step 第①步的「到达事件」（最小时间堆）
@@ -131,14 +146,19 @@ int main(int argc, char** argv) {
     ConsoleView view(outPath);
     sim.run(view, duration);
     view.close();
+    if (!sim.collision.empty()) {
+        std::cerr << "碰撞或占道冲突，仿真终止 " << sim.collision << "\n";
+        return 1;
+    }
+    std::cout << "完成换道=" << sim.completedChanges << " 进入=" << sim.admitted
+              << " 延迟=" << sim.delayed << " 等待=" << sim.waiting << " 拒绝=" << sim.blockedArrivals()
+              << " 待处理=" << sim.events.size() << "\n";
 
     const std::filesystem::path csv = std::filesystem::absolute(csvPath);
     std::cout << "仿真完成，轨迹已写入 " << csv.u8string() << "\n";
-    if (sim.blockedArrivals() > 0) {
-        std::cout << "注意：有 " << sim.blockedArrivals()
-                  << " 次到达因入口持续占用被放弃（可减小 --arrival-interval 或延长时长后重试）\n";
-    }
-
     pauseIfOwnConsole();
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << "参数或轨迹输出失败 " << error.what() << "\n";
+    return 2;
 }

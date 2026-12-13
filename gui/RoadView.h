@@ -1,7 +1,9 @@
 #pragma once
 #include <QElapsedTimer>
 #include <QWidget>
+#include <QPixmap>
 #include "Road.h"
+#include "Simulation.h"
 
 class QPainter;
 
@@ -12,7 +14,7 @@ class RoadView : public QWidget {
 public:
     explicit RoadView(QWidget* parent = nullptr);
 
-    void setRoad(const Road* road);      // 绑定要显示的道路（不持有所有权）
+    void setSimulation(const Simulation* sim);      // 绑定要显示的道路（不持有所有权）
     void setViewLength(double meters);   // 一屏显示的纵向世界长度（米）
     void setPaused(bool paused);         // 暂停时同步刹车灯状态
 
@@ -20,15 +22,13 @@ protected:
     void paintEvent(QPaintEvent* event) override;
 
 private:
+    const Simulation* sim_ = nullptr;
     const Road* road_ = nullptr;
     double viewLength_ = 180.0;  // 可视窗口长度（米）
     bool paused_ = true;
 
+    QPixmap sky_;
     QElapsedTimer frameClock_;
     double brakeLight_ = 0.0;
 
-    // ego 累计行驶里程（按实际 x 积分），驱动路面滚动
-    double traveled_ = 0.0;
-    double lastEgoX_ = 0.0;
-    bool hasEgoX_ = false;
 };

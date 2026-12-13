@@ -11,9 +11,18 @@ struct MOBILParams {
 
 // 换道模型：决定“该不该换、换到哪条车道”。
 // 返回目标车道号；不换道返回 -1。
-// 候选顺序固定为“先左（超车道）后右”，第一个同时通过安全准则与激励准则的车道即被采纳。
+// 比较所有安全候选车道，收益相同时优先左侧。
 class MOBIL {
 public:
+    struct Choice {
+        int target = -1;
+        int safeLanes = 0;
+        double gain = 0;
+    };
+    static Choice evaluate(const Road& road, const Vehicle& ego,
+                           const IDMParams& idm, const MOBILParams& mp);
     static int decide(const Road& road, const Vehicle& ego,
-                      const IDMParams& idm, const MOBILParams& mp);
+                      const IDMParams& idm, const MOBILParams& mp) {
+        return evaluate(road, ego, idm, mp).target;
+    }
 };

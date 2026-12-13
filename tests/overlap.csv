@@ -1,0 +1,3 @@
+time,step,id,lane,x,v,a,gap,lcState,targetLane,desiredSpeed,lcProgress,y
+0.2,1,0,0,100,10,0,-0.1,Keep,0,20,0,0
+0.2,1,1,0,104.4,10,0,-1,Keep,0,20,0,0

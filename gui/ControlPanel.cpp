@@ -1,4 +1,5 @@
 #include "ControlPanel.h"
+#include "SafetyChecker.h"
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QEvent>
@@ -355,23 +356,23 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
     prmGrid->setVerticalSpacing(6);
     prmGrid->setColumnStretch(1, 1);
     int r = 0;
-    addParamRow(prmGrid, r++, pT_, "车头时距 T",
+    addParamRow(prmGrid, r++, pT_, "T (s)",
                 "IDM：期望车头时距，越大跟车越远（秒）", 0.5, 5.0, 0.1, 1, 1.5);
-    addParamRow(prmGrid, r++, pA_, "最大加速度 a",
+    addParamRow(prmGrid, r++, pA_, "a (m/s²)",
                 "IDM：起步与加速能力上限（m/s²）", 0.5, 5.0, 0.1, 1, 1.5);
-    addParamRow(prmGrid, r++, pB_, "舒适减速度 b",
+    addParamRow(prmGrid, r++, pB_, "b (m/s²)",
                 "IDM：常规制动强度，越大跟车越激进（m/s²）", 0.5, 8.0, 0.1, 1,
                 2.0);
-    addParamRow(prmGrid, r++, pS0_, "静止间距 s0",
+    addParamRow(prmGrid, r++, pS0_, "s0 (m)",
                 "IDM：完全停下时与前车保留的最小距离（米）", 0.5, 8.0, 0.1,
                 1, 2.0);
     addParamRow(prmGrid, r++, pPolite_, "礼貌系数 p",
                 "MOBIL：0 = 完全自私，越大越照顾目标车道后车", 0.0, 1.0, 0.05,
                 2, 0.3);
-    addParamRow(prmGrid, r++, pAth_, "激励阈值 Δa_th",
+    addParamRow(prmGrid, r++, pAth_, "Δa_th (m/s²)",
                 "MOBIL：换道收益必须超过该阈值才执行（m/s²）", 0.0, 2.0, 0.05,
                 2, 0.2);
-    addParamRow(prmGrid, r++, pBSafe_, "安全减速度 b_safe",
+    addParamRow(prmGrid, r++, pBSafe_, "b_safe (m/s²)",
                 "MOBIL：不允许让目标车道后车的减速度超过此值（m/s²）", 0.5,
                 10.0, 0.1, 1, 4.0);
     prmBody->addLayout(prmGrid);
@@ -398,11 +399,10 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
     hh->setSectionResizeMode(QHeaderView::Fixed);
     hh->setSectionResizeMode(5, QHeaderView::Stretch);
     hh->setHighlightSections(false);
-    table_->setColumnWidth(0, 42);
-    table_->setColumnWidth(1, 52);
-    table_->setColumnWidth(2, 66);
-    table_->setColumnWidth(3, 66);
-    table_->setColumnWidth(4, 70);
+    hh->setMinimumSectionSize(34);
+    // 数值持续变化时不重新测量整张表。
+    const int widths[] = {38, 42, 60, 61, 65};
+    for (int col = 0; col < 5; ++col) hh->resizeSection(col, widths[col]);
     table_->setMinimumHeight(146);
     table_->setToolTip("蓝点表示本车（ID 0）");
     tblBody->addWidget(table_);
@@ -475,8 +475,7 @@ void ControlPanel::addParamRow(QGridLayout* grid, int row, ParamRow& rowRef,
 
 void ControlPanel::bind(Simulation* sim) {
     sim_ = sim;
-    laneChanges_ = 0;
-    prevChanging_.clear();
+
     if (sim_ == nullptr) return;
 
     struct Pair {
@@ -551,23 +550,27 @@ void ControlPanel::refresh(double) {
     int r = 0;
     for (int id : ids) {
         const Vehicle& v = sim_->road.vehicles.at(id);
-        const Vehicle* lead = sim_->road.leaderInLane(v.lane, v.x, v.id);
+        const Vehicle* lead = SafetyChecker::following(sim_->road, v, sim_->idmParams, sim_->dt).leader;
         const double gap = lead ? lead->rearX() - v.x : -1.0;
         speedSum += v.v;
 
-        const bool isEgo = (v.id == 0);
+        const bool isEgo = v.isEgo;
         auto set = [&](int col, const QString& text,
                        const QColor& color = QColor()) {
-            auto* item = new QTableWidgetItem(text);
-            item->setTextAlignment(Qt::AlignCenter);
-            if (color.isValid()) item->setForeground(color);
-            if (isEgo) {
-                QFont f = item->font();
-                f.setBold(true);
-                item->setFont(f);
-                item->setBackground(theme::kAccentSoft);
+            auto* item = table_->item(r, col);
+            if (!item) {
+                item = new QTableWidgetItem;
+                item->setTextAlignment(Qt::AlignCenter);
+                table_->setItem(r, col, item);
             }
-            table_->setItem(r, col, item);
+            if (item->text() != text) item->setText(text);
+            item->setForeground(color.isValid() ? QBrush(color) : QBrush());
+            if (item->font().bold() != isEgo) {
+                QFont font = item->font();
+                font.setBold(isEgo);
+                item->setFont(font);
+            }
+            item->setBackground(isEgo ? QBrush(theme::kAccentSoft) : QBrush());
         };
 
         set(0, isEgo ? QStringLiteral("● 0") : QString::number(v.id),
@@ -575,23 +578,40 @@ void ControlPanel::refresh(double) {
         set(1, QString::number(v.lane));
         set(2, QString::number(v.x, 'f', 1));
         set(3, QString::number(v.v, 'f', 2));
-        set(4, gap >= 0 ? QString::number(gap, 'f', 1) : QStringLiteral("—"));
+        set(4, lead ? QString::number(gap, 'f', 1) : QStringLiteral("—"));
         set(5, stateText(v.lcState),
             v.lcState == LaneChangeState::Changing ? theme::kWarn
             : v.lcState == LaneChangeState::Abort  ? theme::kDanger
                                                    : theme::kTextDim);
+        if (isEgo) {
+            QString reason;
+            if (v.lcState == LaneChangeState::Abort)
+                reason = QStringLiteral("目标车道风险升高，正在返回原车道");
+            else if (v.crossing())
+                reason = QStringLiteral("两条车道共同约束，目标车道 %1，进度 %2%")
+                             .arg(v.targetLane).arg(qRound(100 * v.lcProgress));
+            else if (v.lcCooldown > 0)
+                reason = QStringLiteral("冷却剩余 %1 s").arg(v.lcCooldown, 0, 'f', 1);
+            else {
+                const auto choice = MOBIL::evaluate(sim_->road, v, sim_->idmParams, sim_->mobilParams);
+                reason = !choice.safeLanes ? QStringLiteral("当前无满足间距和制动要求的相邻车道")
+                    : QStringLiteral("当前最佳收益 %1 m/s²，阈值 %2 m/s²，%3")
+                          .arg(choice.gain, 0, 'f', 3).arg(sim_->mobilParams.deltaAth)
+                          .arg(choice.target < 0 ? QStringLiteral("保持车道")
+                                                 : QStringLiteral("候选车道 %1").arg(choice.target));
+            }
+            table_->item(r, 5)->setToolTip(reason);
+        } else table_->item(r, 5)->setToolTip({});
+        if (lead) {
+            const double closing = v.v - lead->v;
+            const QString ttc = closing > 0 ? QString::number(gap / closing, 'f', 2) + " s" : "∞";
+            table_->item(r, 4)->setToolTip(QStringLiteral("约束车辆 #%1 · TTC %2").arg(lead->id).arg(ttc));
+        } else table_->item(r, 4)->setToolTip({});
         ++r;
-
-        // 换道边沿检测（Keep -> Changing 计数一次）
-        const bool changing = (v.lcState == LaneChangeState::Changing);
-        auto it = prevChanging_.find(id);
-        if (changing && (it == prevChanging_.end() || !it->second))
-            ++laneChanges_;
-        prevChanging_[id] = changing;
     }
 
     const int n = static_cast<int>(ids.size());
     lblCount_->setText(QString::number(n));
-    lblLC_->setText(QString::number(laneChanges_));
+    lblLC_->setText(QString::number(sim_->completedChanges));
     lblAvgV_->setText(QString::number(n > 0 ? speedSum / n : 0.0, 'f', 2));
 }

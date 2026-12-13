@@ -8,7 +8,7 @@ public:
     int id = -1;
     int lane = 0;                 // 当前所在车道编号
     double x = 0.0;               // 车头纵向位置（米），车辆沿 +x 方向行驶
-    double y = 0.0;               // 横向位置（米，预留）
+    double y = 0.0;               // 相对第 0 车道中心的横向位置（米）
     double v = 0.0;               // 速度（米/秒）
     double a = 0.0;               // 加速度（米/秒^2）
     double length = 4.5;          // 车长（米）
@@ -24,6 +24,10 @@ public:
     Vehicle() = default;
     Vehicle(int id_, int lane_, double x_, double v_, double v0_);
 
+    bool crossing() const {
+        return lcState == LaneChangeState::Changing || lcState == LaneChangeState::Abort;
+    }
+    double lateralLane() const;
     double rearX() const { return x - length; }   // 车尾位置
     std::string stateTag() const;                 // 状态机文字标签
 };
