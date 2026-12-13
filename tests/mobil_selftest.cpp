@@ -87,7 +87,7 @@ int checkOverlap(const Road& road, double t) {
 
 // ---------------- 场景 1：安全可换（左侧空、慢前车） ----------------
 int scenarioOne() {
-    banner("Scenario 1: slow leader + empty left lane -> expect LEFT (0)");
+    banner("Scenario 1: both safe, empty right lane -> expect RIGHT (2)");
     Road road(400.0, 3, 3.5);
     const int egoId = road.addVehicle(1, 10.0, 20.0, 25.0);   // 智能车
     road.addVehicle(1, 60.0, 12.0, 14.0);                     // 同车道慢前车
@@ -97,10 +97,11 @@ int scenarioOne() {
     IDMParams idm;
     MOBILParams mp;
 
+    dumpAccelerations(road, ego, 2, idm, mp);
     dumpAccelerations(road, ego, 0, idm, mp);
     const int target = judge(road, ego, idm, mp);
-    std::printf("  decide() = %d   %s\n", target, (target == 0) ? "[OK]" : "[MISMATCH]");
-    return (target == 0) ? 0 : 1;
+    std::printf("  decide() = %d   %s\n", target, (target == 2) ? "[OK]" : "[MISMATCH]");
+    return (target == 2) ? 0 : 1;
 }
 
 // ---------------- 场景 2：安全准则否决（两侧后车都贴太近） ----------------
@@ -170,6 +171,7 @@ int scenarioFour() {
     for (int step = 0; step < 300; ++step) {
         const double t = step * dt;
         sim.step(t);
+        if (!sim.collision.empty()) return 1;
 
         const Vehicle* ego = sim.road.get(0);
         if (ego == nullptr) break;

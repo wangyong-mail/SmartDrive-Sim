@@ -1,4 +1,5 @@
 #include "RoadView.h"
+#include "SafetyChecker.h"
 #include <QFont>
 #include <QLinearGradient>
 #include <QPainter>
@@ -132,27 +133,84 @@ struct Proj {
     double xOf(double d, double w) const { return cx + (w - camW) * scale(d); }
 };
 
-// 换道时的平滑横向车道索引（0..n-1，可为小数）
-double lateralLane(const Vehicle& v) {
-    double lat = static_cast<double>(v.lane);
-    if (v.lcState == LaneChangeState::Changing) {
-        const double t = std::clamp(v.lcProgress, 0.0, 1.0);
-        const double eased = t * t * (3.0 - 2.0 * t);
-        lat += static_cast<double>(v.targetLane - v.lane) * eased;
+// 后视图按车头净距缩放。并排车辆从后车变成前车后，保持提示直至其车尾通过。
+void drawMirror(QPainter& p, QRectF card, const Simulation& sim, const Vehicle& ego, int side) {
+    const int lane = ego.lane + side;
+    const auto& road = sim.road;
+    const auto rear = SafetyChecker::rearTraffic(road, ego, lane, sim.idmParams, sim.mobilParams.bSafe);
+    const auto* front = road.leaderInLane(lane, ego.x, ego.id);
+    const bool alongside = (front && front->rearX() <= ego.x) || (rear.car && rear.gap <= 0);
+    const bool visible = rear.car && rear.gap <= 120;
+    const bool danger = alongside || (visible && rear.blocksEntry);
+    const QColor ink = danger ? theme::kDanger : theme::kText;
+    p.save();
+    drawGlassCard(p, card, 15);
+    p.setFont(uiFont(13, true));
+    p.setPen(theme::kText);
+    p.drawText(card.adjusted(10, 4, -10, -card.height()+25), Qt::AlignVCenter,
+               side < 0 ? QStringLiteral("左后") : QStringLiteral("右后"));
+    QString status;
+    if (!road.validLane(lane)) status = "道路边界";
+    else if (alongside) status = "并排 · 勿并线";
+    else if (!visible) status = "120 m 内无车";
+    else if (danger && rear.closing > 0)
+        status = ego.lcState == LaneChangeState::Keep ? "后车逼近 · 暂缓" : "后车逼近";
+    else if (danger) status = "后距不足";
+    else status = rear.closing > 0.1 ? "后车接近" : "后车跟随";
+    p.setPen(ink);
+    p.setFont(uiFont(12, danger));
+    p.drawText(card.adjusted(10, 4, -10, -card.height()+25), Qt::AlignRight | Qt::AlignVCenter, status);
+    const QRectF mirror = card.adjusted(8, 28, -8, -24);
+    QPainterPath clip;
+    clip.addRoundedRect(mirror, 7, 7);
+    p.save();
+    p.setClipPath(clip);
+    QLinearGradient sky(mirror.topLeft(), mirror.bottomLeft());
+    sky.setColorAt(0, QColor("#96CCEF"));
+    sky.setColorAt(.30, QColor("#E5F2FA"));
+    sky.setColorAt(.31, QColor("#68849A"));
+    sky.setColorAt(1, QColor("#354F66"));
+    p.fillRect(mirror, sky);
+    const double cx = mirror.center().x(), h = mirror.height();
+    p.setPen(QPen(QColor(255,255,255,190), 1.5));
+    for (int d : {-1,1})
+        p.drawLine(QPointF(cx+d*5, mirror.top()+h*.31), QPointF(cx+d*mirror.width()*.46, mirror.bottom()));
+    if (visible && !alongside) {
+        const double size = h * (.20 + 1.1 / (1 + rear.gap / 16));
+        const double y = mirror.top() + h*.32 + size*.23;
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#142E47"));
+        p.drawRoundedRect(QRectF(cx-size*.36, y-size*.26, size*.72, size*.43), 3, 3);
+        p.setBrush(danger ? QColor("#FF996C") : QColor("#DDEAF5"));
+        p.drawRoundedRect(QRectF(cx-size*.5, y, size, size*.32), 3, 3);
+        p.setBrush(Qt::white);
+        for (int d : {-1,1}) p.drawEllipse(QPointF(cx+d*size*.33,y+size*.12),size*.09,size*.055);
     }
-    return lat;
+    p.restore();
+    p.setFont(uiFont(12, true));
+    p.setPen(ink);
+    QString detail = "—";
+    if (alongside) detail = "侧方有车";
+    else if (visible)
+        detail = QStringLiteral("%1 m   %2%3 km/h").arg(rear.gap,0,'f',1)
+                     .arg(rear.closing > 0 ? "+" : "").arg(rear.closing*3.6,0,'f',1);
+    p.drawText(card.adjusted(5, card.height()-24, -5, 0), Qt::AlignCenter, detail);
+    p.restore();
 }
+
 
 }  // namespace
 
 RoadView::RoadView(QWidget* parent) : QWidget(parent) {
     setMinimumSize(560, 360);
+    setAttribute(Qt::WA_OpaquePaintEvent);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    setAttribute(Qt::WA_OpaquePaintEvent, false);
+
 }
 
-void RoadView::setRoad(const Road* road) {
-    road_ = road;
+void RoadView::setSimulation(const Simulation* sim) {
+    sim_ = sim;
+    road_ = &sim->road;
     brakeLight_ = 0.0;
     update();
 }
@@ -188,11 +246,11 @@ void RoadView::paintEvent(QPaintEvent*) {
 
     const int laneCount = static_cast<int>(road_->lanes.size());
     const double roadLength = road_->length;
-    const double laneWidth = 3.5;
+    const double laneWidth = road_->lanes.front().width;
     const double halfRoad = laneCount * laneWidth / 2.0;
 
-    const Vehicle* ego = road_->get(0);
-    const Vehicle* lead = ego ? road_->leaderInLane(ego->lane, ego->x, ego->id) : nullptr;
+    const Vehicle* ego = road_->ego();
+    const Vehicle* lead = ego ? SafetyChecker::following(*road_, *ego, sim_->idmParams, sim_->dt).leader : nullptr;
     const double gapMeters = lead ? lead->rearX() - ego->x : 0.0;
     const QString gap = lead ? QStringLiteral("%1 m").arg(gapMeters, 0, 'f', 1)
                              : QStringLiteral("—");
@@ -200,13 +258,7 @@ void RoadView::paintEvent(QPaintEvent*) {
     const QColor gapTextColor = lead ? gapColor.darker(170) : theme::kTextDim;
 
     // 累计 ego 实际行驶里程，用于路面滚动相位
-    if (ego) {
-        if (hasEgoX_ && ego->x > lastEgoX_) {
-            traveled_ += ego->x - lastEgoX_;
-        }
-        lastEgoX_ = ego->x;
-        hasEgoX_ = true;
-    }
+    const double traveled = ego ? ego->x : 0;
 
     // ---------- 投影参数：相机在 ego 车尾后方 ----------
     Proj pr;
@@ -223,12 +275,24 @@ void RoadView::paintEvent(QPaintEvent*) {
 
     // 相机横向跟随 ego，换道时本车保持水平居中。
     const double egoWorldW = ego
-        ? (lateralLane(*ego) - (laneCount - 1) / 2.0) * laneWidth
+        ? ego->y - (laneCount - 1) * laneWidth / 2.0
         : 0.0;
     pr.camW = egoWorldW;
 
-    static const QPixmap mountains(":/assets/mountains.png");
-    p.drawPixmap(QRectF(0, H * .19, W, pr.horizonY - H * .19 + 1), mountains, mountains.rect());
+    // 天空和山景不随车辆移动，只在尺寸或屏幕缩放变化时重新采样。
+    const QSize skySize(W, qCeil(pr.horizonY) + 1);
+    const double scale = devicePixelRatioF();
+    if (sky_.size() != skySize * scale || sky_.devicePixelRatio() != scale) {
+        sky_ = QPixmap(skySize * scale);
+        sky_.setDevicePixelRatio(scale);
+        sky_.fill(theme::kBg);
+        QPainter background(&sky_);
+        background.setRenderHint(QPainter::SmoothPixmapTransform);
+        const QPixmap sky(":/assets/sky.png"), mountains(":/assets/mountains.png");
+        background.drawPixmap(QRectF(0, 0, W, H), sky, sky.rect());
+        background.drawPixmap(QRectF(0, H * .19, W, pr.horizonY - H * .19 + 1), mountains, mountains.rect());
+    }
+    p.drawPixmap(0, 0, sky_);
 
     // ---------- 地面 ----------
     QLinearGradient ground(0, pr.horizonY, 0, H);
@@ -361,7 +425,7 @@ void RoadView::paintEvent(QPaintEvent*) {
         for (int i = 0; i <= stopCount; ++i) {
             const double y = yBot + (yTop - yBot) * i / stopCount;
             const double d = pr.K / (y - pr.horizonY);
-            const double phase = std::fmod((d + traveled_) / period, 1.0);
+            const double phase = std::fmod((d + traveled) / period, 1.0);
             const double q = 0.5 + 0.5 * std::cos(2.0 * pi * phase);
             const double bell = q * q;                 // 软脉冲，边缘无硬切
             const double fade = std::clamp(nearD / d, 0.0, 1.0);
@@ -401,8 +465,7 @@ void RoadView::paintEvent(QPaintEvent*) {
 
     for (const Item& it : items) {
         const Vehicle& v = *it.v;
-        const double lat = lateralLane(v);
-        const double w = (lat - (laneCount - 1) / 2.0) * laneWidth;
+        const double w = v.y - (laneCount - 1) * laneWidth / 2.0;
         const QPointF c(pr.xOf(it.d, w), pr.yOf(it.d));
 
         const double spriteW = v.width * pr.scale(it.d);
@@ -454,6 +517,9 @@ void RoadView::paintEvent(QPaintEvent*) {
     }
 
     if (ego) {
+        const double mirrorHeight = std::clamp(H * .17, 91., 124.);
+        drawMirror(p, QRectF(20, 18, mapWidth, mirrorHeight), *sim_, *ego, -1);
+        drawMirror(p, QRectF(20, 26 + mirrorHeight, mapWidth, mirrorHeight), *sim_, *ego, 1);
         drawGlassCard(p, dash, 28);
         const double mid = dash.center().y();
         p.setPen(QPen(QColor("#88B9E5"), 1));
@@ -464,20 +530,15 @@ void RoadView::paintEvent(QPaintEvent*) {
                    QString::number(ego->v * 3.6, 'f', 0));
         p.setFont(uiFont(14, true));
         p.drawText(QPointF(pr.cx - 54, mid + 16), QStringLiteral("km/h"));
-        p.setPen(QPen(theme::kText, 2, Qt::SolidLine, Qt::RoundCap));
-        for (int side : {-1, 1})
-            p.drawLine(QPointF(pr.cx + 28 + side * 9, mid - 11),
-                       QPointF(pr.cx + 28 + side * 14, mid + 11));
-        p.setBrush(theme::kText);
-        p.drawRoundedRect(QRectF(pr.cx + 24, mid - 8, 8, 16), 3, 3);
-        p.fillRect(QRectF(pr.cx + 25, mid - 5, 6, 3), Qt::white);
-        p.fillRect(QRectF(pr.cx + 25, mid + 3, 6, 2), Qt::white);
+        p.setFont(uiFont(13, true));
+        p.drawText(dash.adjusted(hudWidth / 2 + 4, 0, -hudWidth / 2 + 48, 0),
+                   Qt::AlignCenter, QStringLiteral("道 %1").arg(ego->lane));
         p.setFont(uiFont(hudWidth < 300 ? 13 : 18, true));
         p.setPen(ego->lcState == LaneChangeState::Changing ? theme::kWarn : theme::kText);
         p.drawText(dash.adjusted(hudWidth / 2 + 45, 0, -9, 0), Qt::AlignCenter, stateText(ego->lcState));
 
-        constexpr double ahead = 60.0;
-        constexpr double behind = 20.0;
+        const double ahead = std::clamp(std::max(ego->v * 5, gapMeters + 10), 60.0, 150.0);
+        const double behind = std::max(55.0, ahead / 3);
         const QRectF card(W - mapWidth - 20, 18, mapWidth, std::min(H * .435, 356.));
         drawGlassCard(p, card, 25);
         const QRectF heading = card.adjusted(15, 0, -15, 42 - card.height());
@@ -510,7 +571,7 @@ void RoadView::paintEvent(QPaintEvent*) {
         }
 
         const auto mapX = [&](const Vehicle& vehicle) {
-            return map.left() + (lateralLane(vehicle) + 0.5) * lanePixels;
+            return map.left() + (vehicle.y / laneWidth + 0.5) * lanePixels;
         };
         if (lead && gapMeters > 0.0) {
             const QPointF start(mapX(*ego), mapY(ego->x));
@@ -526,7 +587,7 @@ void RoadView::paintEvent(QPaintEvent*) {
             if (vehicle.x < ego->x - behind || vehicle.rearX() > ego->x + ahead)
                 return;
             // 图标放大以便辨认，车距仍按车头和前车尾部的实际坐标计算。
-            const double carHeight = vehicle.length * pixelsPerMeter * 1.5;
+            const double carHeight = std::max(8.0, vehicle.length * pixelsPerMeter * 1.5);
             const double carWidth = carHeight * .62;
             const QRectF body(mapX(vehicle) - carWidth / 2.0, mapY(vehicle.x) - carHeight / 6,
                               carWidth, carHeight);
@@ -551,7 +612,7 @@ void RoadView::paintEvent(QPaintEvent*) {
         const bool gapOnMap = lead && gapMeters > 12 && gapMeters < ahead && mapWidth >= 200
                             && ego->lcState == LaneChangeState::Keep && lead->lcState == LaneChangeState::Keep;
         p.drawText(footer, gapOnMap ? Qt::AlignCenter : Qt::AlignVCenter,
-                   mapWidth < 200 ? QStringLiteral("前 60 · 后 20 m") : QStringLiteral("前 60 m · 后 20 m"));
+                   QStringLiteral("前%1 后%2 m").arg(qRound(ahead)).arg(qRound(behind)));
         p.setFont(uiFont(13, true));
         p.setPen(gapTextColor);
         if (gapOnMap) {
@@ -613,9 +674,16 @@ void RoadView::paintEvent(QPaintEvent*) {
     p.setPen(theme::kTextDim);
     p.drawText(QPointF(x0, miniCard.top() + 26.0),
                QStringLiteral("全路段 0–%1 m").arg(roadLength, 0, 'f', 0));
-    const QString info = QStringLiteral("视窗 %1 m · 起点 %2 m")
-                             .arg(viewLen, 0, 'f', 0)
-                             .arg(viewStart, 0, 'f', 0);
+    QString info = QStringLiteral("相对速度为正表示后车接近");
+    if (ego) {
+        const auto* rear = road_->followerInLane(ego->lane, ego->x, ego->id);
+        if (rear && ego->rearX() - rear->x <= 120) {
+            const double closing = (rear->v - ego->v) * 3.6;
+            info = QStringLiteral("同道后车 %1 m   %2%3 km/h").arg(ego->rearX()-rear->x,0,'f',1)
+                       .arg(closing > 0 ? "+" : "").arg(closing,0,'f',1);
+            if (closing > 7.2) p.setPen(theme::kWarn);
+        }
+    }
     p.drawText(QPointF(x1 - p.fontMetrics().horizontalAdvance(info),
                        miniCard.top() + 26.0),
                info);

@@ -7,15 +7,15 @@
 // 覆盖的独立关系（全部来自定义，不来自实现）：
 //   A1 gap         = 前车车尾 - 自车车头（同一步、同车道、紧邻）
 //   A2 位置积分     x_k = x_{k-1} + v_k * dt
-//     速度积分     v_k = v_{k-1} + a_k * dt（v 被 0 截断时跳过）
+//     速度积分     v_k = v_{k-1} + a_k * dt（最低为 0）
 //   A3 加速度限幅   |a| <= 12 m/s^2（IDM 紧急制动下限）
 //   A4 速度非负且不超过场景设定的最高期望车速
-//   A5 到达事件     新 id 首次出现时位于起点附近、速度接近 20 m/s、id 单调递增
-//   A6 换道时序     Changing 连续 10 步（2 s / dt），落地后车道立即变更，随后冷却 >= 3 s
+//   A5 到达事件     新 id 首次出现时位于起点附近、速度与首步位移一致、id 单调递增
+//   A6 换道时序     含落地帧共 10 步（2 s / dt），落地后车道立即变更，随后冷却 >= 3 s
 //   A7 时刻对齐     time = step * dt
 //
 // 用法：smartdrive_audit [csv 路径]（缺省 data/trajectory.csv）
-// 返回码：0 通过 / 1 有不一致 / 2 文件不存在或表头错误（ctest 记为 Skipped）
+// 返回码：0 通过 / 1 有不一致 / 2 文件不存在或表头错误
 
 #include <algorithm>
 #include <cmath>
@@ -27,6 +27,9 @@
 #include <string>
 #include <vector>
 
+#include "trajectory.h"
+#include <set>
+using namespace trajectory;
 namespace {
 
 constexpr double kDt = 0.2;            // 仿真步长
@@ -48,45 +51,6 @@ void fail(const std::string& msg) {
     if (g_report.size() < kMaxReport) g_report.push_back(msg);
 }
 
-struct Row {
-    double time = 0.0;
-    int step = -1;
-    int id = -1;
-    int lane = -1;
-    double x = 0.0, v = 0.0, a = 0.0, gap = 0.0;
-    std::string state;
-    int line = 0;
-};
-
-std::vector<std::string> split(const std::string& s) {
-    std::vector<std::string> out;
-    std::string cell;
-    std::istringstream ss(s);
-    while (std::getline(ss, cell, ',')) out.push_back(cell);
-    return out;
-}
-
-bool parseRow(const std::string& line, Row& r) {
-    std::vector<std::string> f = split(line);
-    // #016 起表头追加了 targetLane/desiredSpeed/lcProgress/y，这里只要求
-    // 至多 13 列、至少 9 列；A1–A7 只用前 9 列的物理量。
-    if (f.size() < 9 || f.size() > 13) return false;
-    try {
-        r.time = std::stod(f[0]);
-        r.step = std::stoi(f[1]);
-        r.id = std::stoi(f[2]);
-        r.lane = std::stoi(f[3]);
-        r.x = std::stod(f[4]);
-        r.v = std::stod(f[5]);
-        r.a = std::stod(f[6]);
-        r.gap = std::stod(f[7]);
-    } catch (...) {
-        return false;
-    }
-    r.state = f[8];
-    return true;
-}
-
 std::string fmt(double v) {
     std::ostringstream o;
     o << std::fixed << std::setprecision(3) << v;
@@ -99,19 +63,17 @@ int main(int argc, char** argv) {
     const std::string path = (argc > 1) ? argv[1] : "data/trajectory.csv";
     std::ifstream in(path);
     if (!in) {
-        std::cout << "SKIP: 打不开 " << path << "（先运行 SmartDriveSim 生成）\n";
+        std::cout << "ERROR: 打不开 " << path << "（先运行 SmartDriveSim 生成）\n";
         return 2;
     }
 
     std::string line;
     if (!std::getline(in, line)) {
-        std::cout << "SKIP: 文件为空\n";
+        std::cout << "ERROR: 文件为空\n";
         return 2;
     }
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    // 只要求表头前 9 列与既有约定一致；#016 起允许在后面追加列
-    const std::string kBaseHeader = "time,step,id,lane,x,v,a,gap,lcState";
-    if (line.compare(0, kBaseHeader.size(), kBaseHeader) != 0) {
+    if (line != kHeader) {
         std::cout << "表头不符: " << line << "\n";
         return 2;
     }
@@ -130,6 +92,7 @@ int main(int argc, char** argv) {
             fail("行 " + std::to_string(lineNo) + " 字段数或格式不对: " + line);
             continue;
         }
+        if (!rows.empty() && r.step < rows.back().step) fail("A7 step decreases");
         r.line = lineNo;
         const std::size_t idx = rows.size();
         rows.push_back(r);
@@ -138,12 +101,12 @@ int main(int argc, char** argv) {
     }
 
     if (rows.empty()) {
-        std::cout << "SKIP: 没有数据行\n";
+        std::cout << "ERROR: 没有数据行\n";
         return 2;
     }
 
     // ---- A3 / A4 / A7 / gap 值域：逐行标量检查 ----
-    std::map<int, int> maxIdSeen;   // step -> 该步出现的最大 id（用于 A5 单调性）
+    if (in.bad()) fail("CSV read failed");
     for (const Row& r : rows) {
         if (std::fabs(r.time - r.step * kDt) > 1e-6)
             fail("A7 行 " + std::to_string(r.line) + " time 与 step 不对齐: time=" +
@@ -154,7 +117,7 @@ int main(int argc, char** argv) {
             fail("A4 行 " + std::to_string(r.line) + " 速度为负: v=" + fmt(r.v));
         if (r.v > kMaxSpeed)
             fail("A4 行 " + std::to_string(r.line) + " 速度超过场景上限: v=" + fmt(r.v));
-        if (r.gap < -1.0 - 1e-9)
+        if (r.gap < 0 && r.gap != -1)
             fail("gap 值非法: " + fmt(r.gap) + "（行 " + std::to_string(r.line) + "）");
         if (r.lane < 0 || r.lane > 2)
             fail("车道号越界: " + std::to_string(r.lane) + "（行 " + std::to_string(r.line) + "）");
@@ -163,7 +126,13 @@ int main(int argc, char** argv) {
     // ---- A1：gap 必须等于“前车车尾 - 自车车头” ----
     for (const auto& kv : byStep) {
         std::map<int, std::vector<std::size_t>> perLane;   // lane -> 行下标
-        for (std::size_t i : kv.second) perLane[rows[i].lane].push_back(i);
+        std::set<int> seen;
+        for (auto i : kv.second) {
+            const auto& row = rows[i];
+            if (!seen.insert(row.id).second) fail("A1 duplicate vehicle");
+            perLane[row.lane].push_back(i);
+            if (crossing(row)) perLane[row.targetLane].push_back(i);
+        }
 
         for (auto& lk : perLane) {
             std::vector<std::size_t>& idx = lk.second;
@@ -171,6 +140,9 @@ int main(int argc, char** argv) {
                       [&](std::size_t a, std::size_t b) { return rows[a].x < rows[b].x; });
             for (std::size_t i = 0; i < idx.size(); ++i) {
                 const Row& r = rows[idx[i]];
+                if (i + 1 < idx.size() && rows[idx[i + 1]].x - r.x < kVehicleLength - 1e-9)
+                    fail("A1 overlap line=" + std::to_string(r.line));
+                if (r.lane != lk.first) continue;  // 影子参与排序，gap 只按原车道复算
                 if (i + 1 == idx.size()) {
                     // 车道内最后一辆车（最靠前）不应有前车
                     if (std::fabs(r.gap + 1.0) > 1e-9)
@@ -202,9 +174,7 @@ int main(int argc, char** argv) {
                      " 位移与速度不符: 实测=" + fmt(cur.x - prev.x) +
                      " 复算=" + fmt(expectDx));
 
-            // v 在 0 处被截断的情况：a 为负但 v 已经是 0，不是错误
-            if (cur.v <= 1e-9 && cur.a < 0.0) continue;
-            const double expectDv = cur.a * kDt;
+            const double expectDv = std::max(0.0, prev.v + cur.a * kDt) - prev.v;
             if (std::fabs((cur.v - prev.v) - expectDv) > kTol)
                 fail("A2 id=" + std::to_string(cur.id) + " step=" + std::to_string(cur.step) +
                      " 速度变化与加速度不符: 实测=" + fmt(cur.v - prev.v) +
@@ -212,66 +182,68 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ---- A5：到达事件（id 首次出现在 step > 0 的行） ----
-    int arrivalCount = 0;
-    int lastNewId = -1;
-    for (const auto& kv : byId) {
-        const Row& first = rows[kv.second.front()];
-        if (first.step == 0) continue;                 // 初始场景车
-        ++arrivalCount;
-        if (kv.first <= lastNewId)
-            fail("A5 到达车辆 id 未递增: 新 id=" + std::to_string(kv.first) +
-                 " 上次=" + std::to_string(lastNewId));
-        lastNewId = std::max(lastNewId, kv.first);
-
-        // 起点插入后先做一步积分：x ≈ v * dt，v ≈ 20（被 IDM 修正过一点）
-        if (first.x < 0.5 || first.x > 6.0)
-            fail("A5 到达车 id=" + std::to_string(kv.first) + " 起点位置异常: x=" + fmt(first.x));
-        if (first.v < 10.0 || first.v > 21.0)
-            fail("A5 到达车 id=" + std::to_string(kv.first) + " 初始速度异常: v=" + fmt(first.v));
+    // A5 同一帧的 CSV 行没有固定顺序。
+    int arrivalCount = 0, maxId = -1;
+    std::set<int> known;
+    for (const auto& frame : byStep) {
+        int frameMax = maxId;
+        for (auto i : frame.second) {
+            const auto& r = rows[i];
+            if (!known.insert(r.id).second) continue;
+            frameMax = std::max(frameMax, r.id);
+            if (frame.first == byStep.begin()->first) continue;
+            ++arrivalCount;
+            if (r.id <= maxId || r.v > 21 || std::abs(r.x - r.v * kDt) > kTol)
+                fail("A5 invalid entry line=" + std::to_string(r.line));
+        }
+        maxId = frameMax;
     }
 
-    // ---- A6：换道时序与冷却 ----
+    // A6 最后一步已进入 Keep。允许中止和末尾截断。
     int episodes = 0, incomplete = 0;
     for (const auto& kv : byId) {
-        const std::vector<std::size_t>& idx = kv.second;
-        std::size_t i = 0;
-        while (i < idx.size()) {
-            if (rows[idx[i]].state != "Changing") { ++i; continue; }
-
-            const std::size_t begin = i;
-            while (i < idx.size() && rows[idx[i]].state == "Changing") ++i;
-            const std::size_t len = i - begin;
-            ++episodes;
-
-            if (i == idx.size()) {          // 车辆在换道途中被回收/数据结束
-                ++incomplete;
-                continue;
+        const Row* prev = nullptr;
+        double nextAllowed = 0;
+        for (auto i : kv.second) {
+            const auto& r = rows[i];
+            auto bad = [&] { fail("A6 invalid transition line=" + std::to_string(r.line)); };
+            if (prev && r.step <= prev->step) bad();
+            if (prev && r.step - prev->step > 1) { prev = nullptr; nextAllowed = 0; }
+            const int delta = r.targetLane - r.lane;
+            const double u = r.lcProgress;
+            if ((r.state == "Keep" ? delta != 0 : std::abs(delta) != 1) ||
+                (r.state == "WantLeft" && delta != -1) || (r.state == "WantRight" && delta != 1) ||
+                (!crossing(r) && u != 0) || (crossing(r) && (u <= 0 || u >= 1))) bad();
+            const double y = 3.5 * (r.lane + delta*u*u*u*(10 + u*(6*u-15)));
+            if (std::abs(y - r.y) > kTol) bad();
+            if (prev && crossing(*prev)) {
+                if (crossing(r)) {
+                    const double du = (r.state == "Abort" ? -1.0 : 1.0) / kChangeSteps;
+                    if (r.lane != prev->lane || r.targetLane != prev->targetLane ||
+                        std::abs(u - prev->lcProgress - du) > kTol ||
+                        (prev->state == "Abort" && r.state != "Abort")) bad();
+                } else {
+                    const bool landed = r.lane == prev->targetLane;
+                    const double expected = landed ? 1.0 - 1.0/kChangeSteps : 1.0/kChangeSteps;
+                    if (r.state != "Keep" || (landed && prev->state == "Abort") ||
+                        (!landed && r.lane != prev->lane) || std::abs(prev->lcProgress - expected) > kTol) bad();
+                    nextAllowed = r.time + kCooldown;
+                }
+            } else {
+                if (prev && prev->lane != r.lane) bad();
+                if (crossing(r)) {
+                    ++episodes;
+                    if (r.time < nextAllowed - 1e-6 || r.state != "Changing" ||
+                        std::abs(u - 1.0/kChangeSteps) > kTol || !prev ||
+                        (prev->state != "WantLeft" && prev->state != "WantRight") ||
+                        prev->targetLane != r.targetLane) bad();
+                }
             }
-
-            const Row& land = rows[idx[i]];
-            const Row& startRow = rows[idx[begin]];
-            if (static_cast<int>(len) != kChangeSteps)
-                fail("A6 id=" + std::to_string(kv.first) + " 换道过渡步数=" +
-                     std::to_string(len) + "（应为 " + std::to_string(kChangeSteps) + "）");
-            if (land.lane == startRow.lane)
-                fail("A6 id=" + std::to_string(kv.first) + " 换道结束但车道未变: lane=" +
-                     std::to_string(land.lane));
-
-            // 冷却：本次落地到下一条 Changing 起点的时间间隔
-            std::size_t j = i;
-            while (j < idx.size() && rows[idx[j]].state != "Changing") ++j;
-            if (j < idx.size()) {
-                const double gapTime = rows[idx[j]].time - land.time;
-                if (gapTime < kCooldown - 1e-6)
-                    fail("A6 id=" + std::to_string(kv.first) + " 冷却不足: 两次换道间隔 " +
-                         fmt(gapTime) + " s（应 >= 3 s）");
-            }
+            prev = &r;
         }
+        if (prev && crossing(*prev)) ++incomplete;
     }
-
-    // ---- 汇总 ----
-    const int steps = byStep.rbegin()->first + 1;
+    const auto steps = byStep.size();
     std::cout << "rows=" << rows.size() << " steps=" << steps
               << " vehicles=" << byId.size() << " arrivals=" << arrivalCount
               << " laneChanges=" << episodes;

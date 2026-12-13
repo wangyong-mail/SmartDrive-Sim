@@ -244,7 +244,7 @@ static void testMobilCooldownBlocksDecision() {
     CHECK(MOBIL::decide(road, ego, IDMParams{}, MOBILParams{}) == -1);
 
     ego.lcCooldown = 0.0;                    // 冷却结束后应能正常评估（不再被冷却拦截）
-    CHECK(MOBIL::decide(road, ego, IDMParams{}, MOBILParams{}) >= -1);
+    CHECK(MOBIL::decide(road, ego, IDMParams{}, MOBILParams{}) == 2);
 }
 
 // ---------------- 用例 8：Road 增删后前后车查询正确 ----------------
@@ -444,7 +444,148 @@ static void testSimulationInvariants() {
     }
 }
 
+static void testSafety() {
+    const IDMParams p;
+    Vehicle car(0, 0, 0, 20, 25), escaping(1, 0, 24.5, 45, 45);
+    CHECK(IDM::acceleration(car, &escaping, p) > 0);
+
+    // 评审反例：目标前车几乎静止，后车受益不能抵消自车风险。
+    Simulation review(3000, 3, 3.5);
+    Road& r = review.road;
+    r.setEgo(r.addVehicle(1, 300, 28.108, 33));
+    r.addVehicle(1, 321.179, 12.508, 12.508);
+    const int slow = r.addVehicle(0, 327.089, 1.356, 1.356);
+    r.addVehicle(0, 248.349, 22.673, 22.673);
+    CHECK(IDM::rawAcceleration(*r.ego(), r.get(slow), p) < -p.bMax);
+    CHECK(MOBIL::decide(r, *r.ego(), p, {}) == 2);
+    Simulation blocked = review;
+    blocked.road.addVehicle(2, 300, 20, 25);
+    CHECK(MOBIL::decide(blocked.road, *blocked.road.ego(), p, {}) == -1);
+    for (int i = 0; i < 15; ++i) review.step(i * review.dt);
+    CHECK(review.collision.empty());
+    CHECK(r.ego() && r.ego()->lane == 2 && review.completedChanges == 1);
+
+    Road equal(500, 2, 3.5);
+    equal.setEgo(equal.addVehicle(1, 10, 18, 30));
+    equal.addVehicle(1, 35, 18, 20);
+    CHECK(MOBIL::decide(equal, *equal.ego(), p, {}) == 0);
+    equal.addVehicle(0, 10, 20, 25);
+    CHECK(MOBIL::decide(equal, *equal.ego(), p, {}) == -1);
+
+    Simulation sim(800, 2, 3.5);
+    auto& road = sim.road;
+    road.setEgo(road.addVehicle(1, 10, 20, 25));
+    road.addVehicle(1, 30, 30, 30);
+    road.addVehicle(0, 44, 0, 10);
+    auto& ego = *road.ego();
+    ego.lcState = LaneChangeState::Changing;
+    ego.targetLane = 0;
+    ego.lcProgress = 0.4;
+    road.rebuildLaneIndex();
+    sim.step(0);
+    CHECK(ego.lcState == LaneChangeState::Abort);
+    CHECK(ego.a < -4);
+    CHECK(ego.y > 0 && ego.y < 3.5);
+    CHECK(road.lanes[0].contains(ego.id));
+    for (int i = 1; i <= 3; ++i) sim.step(i * sim.dt);
+    CHECK(ego.lane == 1 && ego.lcState == LaneChangeState::Keep);
+    CHECK_NEAR(ego.y, 3.5, 1e-9);
+    CHECK(!road.lanes[0].contains(ego.id));
+    CHECK(sim.collision.empty() && sim.completedChanges == 0);
+
+    // 目标车道后车加速时，只有原车道仍可用才允许返回。
+    Simulation closing(800, 2, 3.5);
+    auto& lanes = closing.road;
+    lanes.setEgo(lanes.addVehicle(1, 100, 18, 25));
+    const int rearId = lanes.addVehicle(0, 67, 17, 30);
+    auto& changing = *lanes.ego();
+    changing.targetLane = 0;
+    changing.lcProgress = 0.3;
+    changing.lcState = LaneChangeState::Changing;
+    lanes.rebuildLaneIndex();
+    closing.step(0);
+    CHECK(changing.lcState == LaneChangeState::Changing);
+    lanes.get(rearId)->v = 27;
+    closing.step(0.2);
+    CHECK(changing.lcState == LaneChangeState::Abort);
+    for (int i = 2; i <= 6; ++i) closing.step(i * closing.dt);
+    CHECK(closing.collision.empty() && changing.lane == 1 && !changing.crossing());
+
+    Road passing(800, 2, 3.5);
+    passing.setEgo(passing.addVehicle(0, 100, 20, 25));
+    passing.addVehicle(0, 57, 28, 30);
+    CHECK(MOBIL::decide(passing, *passing.ego(), {}, {}) == 1);
+    passing.addVehicle(1, 99, 22, 25);
+    CHECK(MOBIL::decide(passing, *passing.ego(), {}, {}) == -1);
+
+    Simulation queue(800, 3, 3.5);
+    queue.seedScenarioOf(ScenarioKind::DenseOvertaking);
+    for (int i = 0; i < 239; ++i) queue.scheduleArrival((i + 1) * 0.5, i % 3);
+    for (int i = 0; i < 600; ++i) queue.step(i * queue.dt);
+    CHECK(queue.collision.empty());
+    CHECK(queue.admitted > 0 && queue.waiting > 0 && queue.delayed > 0);
+    CHECK(queue.admitted + queue.waiting == 239 && queue.blockedArrivals() == 0);
+    CHECK(queue.events.empty());
+
+    Simulation overlap(800, 1, 3.5);
+    overlap.road.addVehicle(0, 0, 0, 10);
+    overlap.road.addVehicle(0, 4.4, 0, 10);
+    overlap.step(0);
+    CHECK(!overlap.collision.empty());
+}
+
+// 验证首次驶过 800 m 的实际交互，不把回收车辆或变道次数当成超车。
+static void testDenseOvertaking() {
+    Simulation sim(800, 3, 3.5);
+    sim.seedScenarioOf(ScenarioKind::DenseOvertaking);
+    const int original = sim.road.nextId;
+    for (const auto& lane : sim.road.lanes) CHECK(lane.size() >= 5);
+    const auto& road = sim.road;
+    const auto* fast = road.followerInLane(0, road.ego()->x, road.egoId());
+    CHECK(fast && fast->v > road.ego()->v + 8);
+    if (!fast) return;
+    const int fastId = fast->id;
+    Road clear = road;
+    clear.removeVehicle(fastId);
+    CHECK(MOBIL::decide(clear, *clear.ego(), {}, {}) == 0);
+    CHECK(MOBIL::decide(road, *road.ego(), {}, {}) == -1);
+    bool cleared = false, merged = false;
+    std::vector<bool> ahead(original), passed(original);
+    for (int id = 1; id < original; ++id)
+        ahead[id] = road.get(id)->x > road.ego()->x;
+    bool left = false, right = false, finished = false;
+    for (int i = 0; i < 300; ++i) {
+        if (i && i % 10 == 0) sim.scheduleArrival(i * sim.dt, (i / 10 - 1) % 3);
+        sim.step(i * sim.dt);
+        const auto* ego = sim.road.ego();
+        if (!ego || !sim.collision.empty()) break;
+        const auto* passing = road.get(fastId);
+        if (passing && passing->rearX() > ego->x) cleared = true;
+        if (!cleared) CHECK(ego->lane == 1 && !ego->crossing());
+        if (!merged && ego->crossing()) {
+            CHECK(cleared && ego->targetLane == 0);
+            merged = true;
+        }
+        left |= ego->lane == 0;
+        right |= ego->lane == 2;
+        for (int id = 1; id < original; ++id) {
+            const auto* car = sim.road.get(id);
+            if (ahead[id] && car && ego->rearX() > car->x) passed[id] = true;
+        }
+        if (ego->x >= sim.road.length) {
+            finished = true;
+            break;
+        }
+    }
+    CHECK(finished && sim.collision.empty());
+    CHECK(cleared && merged);
+    CHECK(left && right && sim.completedChanges >= 4);
+    CHECK(std::count(passed.begin(), passed.end(), true) >= 6);
+}
+
 int main() {
+    testDenseOvertaking();
+    testSafety();
     std::printf("SmartDrive-Sim unit tests\n");
     testIdmFreeRoad();
     testIdmBrakesForSlowLeader();

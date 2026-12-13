@@ -36,5 +36,6 @@ inline IDMParams idmAggressive() {
 // 智能驾驶员模型（跟驰）
 class IDM {
 public:
+    static double rawAcceleration(const Vehicle& ego, const Vehicle* leader, const IDMParams& p);
     static double acceleration(const Vehicle& ego, const Vehicle* leader, const IDMParams& p);
 };

@@ -39,16 +39,35 @@ add_executable(smartdrive_tests tests/test_main.cpp)
 target_link_libraries(smartdrive_tests PRIVATE smartdrive_core)
 add_test(NAME smartdrive_tests COMMAND smartdrive_tests)
 
-# ---- 轨迹 CSV 校验（需先运行 SmartDriveSim 生成 data/trajectory.csv）----
-# 文件不存在时校验器返回 2，ctest 记为 Skipped，不阻塞其他测试
+# 每次测试在构建目录重新生成轨迹。
 add_executable(smartdrive_csvcheck tests/validate_csv.cpp)
-add_test(NAME smartdrive_csv COMMAND smartdrive_csvcheck "${CMAKE_SOURCE_DIR}/data/trajectory.csv")
-set_tests_properties(smartdrive_csv PROPERTIES SKIP_RETURN_CODE 2)
-
-# ---- 轨迹独立审计（不链接 smartdrive_core，只按物理关系反算，D3 集成回归）----
 add_executable(smartdrive_audit tests/audit_trajectory.cpp)
-add_test(NAME smartdrive_audit COMMAND smartdrive_audit "${CMAKE_SOURCE_DIR}/data/trajectory.csv")
-set_tests_properties(smartdrive_audit PROPERTIES SKIP_RETURN_CODE 2)
+function(trajectory_case name)
+    set(csv "${CMAKE_CURRENT_BINARY_DIR}/${name}.csv")
+    add_test(NAME generate_${name} COMMAND SmartDriveSim ${ARGN} --out "${csv}")
+    set_tests_properties(generate_${name} PROPERTIES FIXTURES_SETUP ${name} ENVIRONMENT "SMARTDRIVE_NO_PAUSE=1")
+    add_test(NAME ${name}_csv COMMAND smartdrive_csvcheck "${csv}")
+    add_test(NAME ${name}_audit COMMAND smartdrive_audit "${csv}")
+    set_tests_properties(${name}_csv ${name}_audit PROPERTIES FIXTURES_REQUIRED ${name})
+endfunction()
+trajectory_case(smartdrive)
+trajectory_case(dense --scenario dense --arrival-interval 2)
+trajectory_case(congested --scenario dense --arrival-interval 0.5)
+trajectory_case(multi --multi-agent --scenario dense --arrival-interval 2)
+
+add_test(NAME reject_short COMMAND SmartDriveSim --duration 0.1 --out invalid.csv)
+add_test(NAME reject_directory COMMAND SmartDriveSim --out .)
+add_test(NAME reject_number COMMAND SmartDriveSim --duration nan --out invalid-number.csv)
+set_tests_properties(reject_short reject_directory reject_number PROPERTIES WILL_FAIL TRUE ENVIRONMENT "SMARTDRIVE_NO_PAUSE=1")
+
+# 反例由版本库提供，校验器应返回数据错误，不能因文件缺失而误判成功。
+foreach(sample jump overlap)
+    configure_file("tests/${sample}.csv" "${sample}.csv" COPYONLY)
+    foreach(checker smartdrive_csvcheck smartdrive_audit)
+        add_test(NAME reject_${sample}_${checker} COMMAND ${checker} "${CMAKE_CURRENT_BINARY_DIR}/${sample}.csv")
+        set_tests_properties(reject_${sample}_${checker} PROPERTIES WILL_FAIL TRUE)
+    endforeach()
+endforeach()
 
 # ---- 长时程集成回归：5 个场景 + 到达事件各跑 120 s，逐帧检查系统级不变量 ----
 add_executable(smartdrive_integration tests/integration_long_run.cpp)
@@ -59,6 +78,8 @@ add_test(NAME smartdrive_integration COMMAND smartdrive_integration)
 if (ENABLE_QT_GUI)
     find_package(Qt6 COMPONENTS Widgets REQUIRED)
     add_subdirectory(gui)
+    add_test(NAME gui_session COMMAND SmartDriveSimQt --selftest)
+    set_tests_properties(gui_session PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 endif ()
 
 # ---- 可选：环境模块测试（tests_env/）----

@@ -9,6 +9,7 @@
 // 运行：cmake -S . -B build -DENABLE_ENV_TESTS=ON
 //       cmake --build build --config Release
 //       build\Release\env_tests_behavior.exe
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -19,6 +20,7 @@
 #include "IDM.h"
 #include "MOBIL.h"
 #include "Scenario.h"
+#include "Simulation.h"
 
 namespace {
 
@@ -57,76 +59,26 @@ void check(bool cond, const std::string& what) {
 // 用与 Simulation 相同的推进逻辑跑一段仿真，记录 ego 轨迹
 // roadLen：道路长度（默认 2000 m，行为断言用；闭环验证用 800 m 以便车辆驶离）
 Track runScenario(ScenarioKind kind, double seconds, double roadLen = 2000.0) {
-    Road road(roadLen, 3, 3.5);
-    Scenario::seed(road, kind);
-
-    const IDMParams idmParams;
-    const MOBILParams mobilParams;
-    const double dt = 0.2;
-
+    Simulation sim(roadLen, 3, 3.5);
+    sim.seedScenarioOf(kind);
+    Road& road = sim.road;
     Track tr;
     const int egoId = road.egoId();
-
-    for (double t = 0.0; t < seconds; t += dt) {
-        // 换道决策
-        std::vector<int> ids;
-        ids.reserve(road.vehicles.size());
-        for (const auto& kv : road.vehicles) ids.push_back(kv.first);
-
-        for (int id : ids) {
-            Vehicle* v = road.get(id);
-            if (v == nullptr || v->lcState != LaneChangeState::Keep) continue;
-            const int target = MOBIL::decide(road, *v, idmParams, mobilParams);
-            if (target >= 0) {
-                if (id == egoId && tr.changeDecisionTime < 0.0) {
-                    tr.changeDecisionTime = t;
-                    tr.speedBeforeChange = v->v;
-                    // 决策瞬间快照"被压住减速"的幅度（统计只累计到决策前）
-                    tr.minSpeedBeforeChange = tr.runningMinSpeed;
-                    tr.maxDecelBeforeChange = tr.runningMaxDecel;
-                }
-                v->targetLane = target;
-                v->lcState = LaneChangeState::Changing;
-                v->lcProgress = 0.0;
-            }
+    for (int step = 0; step < std::lround(seconds / sim.dt); ++step) {
+        const double t = step * sim.dt;
+        sim.step(t);
+        if (!sim.collision.empty()) {
+            check(false, sim.collision);
+            break;
         }
-
-        // 纵向加速度
-        for (int id : ids) {
-            Vehicle* v = road.get(id);
-            if (v == nullptr) continue;
-            const Vehicle* lead = road.leaderInLane(v->lane, v->x, id);
-            if (v->lcState == LaneChangeState::Changing &&
-                v->targetLane >= 0 && v->targetLane < road.laneCount() &&
-                v->targetLane != v->lane) {
-                const Vehicle* tLead = road.leaderInLane(v->targetLane, v->x, id);
-                if (tLead != nullptr && (lead == nullptr || tLead->x < lead->x))
-                    lead = tLead;
-            }
-            v->a = IDM::acceleration(*v, lead, idmParams);
+        const auto* car = road.ego();
+        if (car && car->crossing() && tr.changeDecisionTime < 0) {
+            tr.changeDecisionTime = t;
+            tr.speedBeforeChange = car->v;
+            tr.minSpeedBeforeChange = tr.runningMinSpeed;
+            tr.maxDecelBeforeChange = tr.runningMaxDecel;
         }
-
-        // 积分推进
-        for (int id : ids) {
-            Vehicle* v = road.get(id);
-            if (v == nullptr) continue;
-            v->v = std::max(0.0, v->v + v->a * dt);
-            v->x += v->v * dt;
-            if (v->lcCooldown > 0.0) v->lcCooldown = std::max(0.0, v->lcCooldown - dt);
-            if (v->lcState == LaneChangeState::Changing) {
-                v->lcProgress += dt / 2.0;
-                if (v->lcProgress >= 1.0) {
-                    v->lane = v->targetLane;
-                    v->lcState = LaneChangeState::Keep;
-                    v->lcProgress = 0.0;
-                    v->lcCooldown = 3.0;
-                    if (id == egoId && tr.changeLandTime < 0.0) tr.changeLandTime = t + dt;
-                }
-            }
-        }
-
-        road.recycleOutOfBounds();
-        road.rebuildLaneIndex();
+        if (sim.completedChanges && tr.changeLandTime < 0) tr.changeLandTime = t + sim.dt;
 
         // 场景闭环统计（缺陷 #014）：道路上不能空场
         const int onRoad = static_cast<int>(road.vehicles.size());
@@ -157,11 +109,7 @@ bool allSameLane(const std::vector<int>& lanes, int lane) {
     return true;
 }
 
-double maxOf(const std::vector<double>& v) {
-    double m = -1e18;
-    for (double x : v) m = std::max(m, x);
-    return m;
-}
+
 
 double minOf(const std::vector<double>& v) {
     double m = 1e18;
@@ -182,7 +130,7 @@ void testFreeFlow() {
     check(allSameLane(tr.laneOfEgo, 1), "ego 全程保持在车道 1，未换道");
     check(lastOf(tr.speedOfEgo) > 24.0,
           "ego 速度趋近期望速度 25（实测 " + std::to_string(lastOf(tr.speedOfEgo)) + "）");
-    check(minOf(tr.gapOfEgo) < 0.0, "ego 全程无前车约束（开阔道路）");
+    check(std::all_of(tr.gapOfEgo.begin(), tr.gapOfEgo.end(), [](double gap) { return gap == -1; }), "ego 全程无前车约束（开阔道路）");
 }
 
 void testCarFollowing() {
@@ -192,7 +140,7 @@ void testCarFollowing() {
     check(allSameLane(tr.laneOfEgo, 1), "ego 全程保持在车道 1，未换道（相邻车道间隙不足）");
     check(lastOf(tr.speedOfEgo) < 20.0,
           "ego 速度被前车压低至 20 以下（实测 " + std::to_string(lastOf(tr.speedOfEgo)) + "）");
-    check(maxOf(tr.gapOfEgo) > 0.0, "ego 始终有前车约束（存在跟驰对象）");
+    check(minOf(tr.gapOfEgo) > 0.0, "ego 始终有前车约束（存在跟驰对象）");
     check(lastOf(tr.gapOfEgo) > 0.0 && lastOf(tr.gapOfEgo) < 60.0,
           "末态间距收敛在合理区间（实测 " + std::to_string(lastOf(tr.gapOfEgo)) + " m）");
 }
@@ -204,7 +152,10 @@ void testForcedLaneChange() {
     bool reachedLane0 = false;
     for (int l : tr.laneOfEgo) if (l == 0) { reachedLane0 = true; break; }
     check(reachedLane0, "ego 换到了左侧车道 0");
-    check(tr.laneOfEgo.back() == 0, "ego 最终稳定在车道 0");
+    const auto first = std::find(tr.laneOfEgo.begin(), tr.laneOfEgo.end(), 0);
+    check(std::distance(first, tr.laneOfEgo.end()) >= 16 &&
+          std::all_of(first, first + 16, [](int lane) { return lane == 0; }),
+          "首次超车后至少保持 3 秒，允许冷却后安全回道");
 
     // 缺陷 #013：修复前 MOBIL 在第 0 步就判为换道（决策时刻 t=0），
     // 修复后 ego 先被同车道慢车压住减速，等左道出现空档才换道（决策时刻 t=4.0s）。

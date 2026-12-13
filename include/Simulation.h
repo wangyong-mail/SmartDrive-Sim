@@ -11,7 +11,6 @@ struct Event {
     double time = 0.0;
     int type = 0;     // 0=车辆到达
     int lane = 0;
-    int retries = 0;  // 入口被占用导致顺延的次数（#012 防护）
     bool operator>(const Event& o) const { return time > o.time; }
 };
 
@@ -20,6 +19,12 @@ public:
     Road road;
     IDMParams idmParams;
     MOBILParams mobilParams;
+    bool multiAgent = false;
+    int completedChanges = 0;
+    int admitted = 0;
+    int delayed = 0;
+    int waiting = 0;
+    std::string collision;
     double dt = 0.2;  // 仿真步长（秒）
     std::priority_queue<Event, std::vector<Event>, std::greater<Event>> events;
 
@@ -34,9 +39,18 @@ public:
     void step(double t);                 // 推进一个时间步
     void run(IView& view, double duration);
 
-    // 因入口被占用、重试耗尽而放弃的到达次数（正常应保持 0；#012 回归用）
+    // 非法车道请求；拥堵时保留在入口队列。
     int blockedArrivals() const { return blockedArrivals_; }
 
 private:
+    void admitArrivals(double t);
+    void decide(Vehicle& v);
+    bool checkOverlap();
+    bool mixedTraffic_ = false;
+    struct Entrance {
+        int count = 0;
+        double retryAt = 0;
+    };
+    std::vector<Entrance> entrances_;
     int blockedArrivals_ = 0;
 };

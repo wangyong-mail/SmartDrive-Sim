@@ -14,6 +14,7 @@ int Road::addVehicle(int lane, double x, double v, double desiredSpeed) {
 
     int id = nextId++;
     Vehicle veh(id, lane, x, v, desiredSpeed);
+    veh.y = lane * lanes[lane].width;
     vehicles.emplace(id, veh);
     lanes[lane].insertUnique(x, id);
     return id;
@@ -29,7 +30,7 @@ void Road::removeVehicle(int id) {
     lanes[v.lane].eraseById(id);
 
     // 换道中的车在目标车道还挂有影子索引，必须一并清除，否则留下指向已删车辆的悬空 id
-    if (v.lcState == LaneChangeState::Changing &&
+    if (v.crossing() &&
         v.targetLane >= 0 &&
         v.targetLane < laneCount() &&
         v.targetLane != v.lane) {
@@ -134,7 +135,7 @@ void Road::rebuildLaneIndex() {
 
         // 影子索引：换道执行期间同时挂到目标车道，
         // 目标车道后车算 IDM 时就能看见正在插入的车并提前减速，保证过渡 2 秒不重叠。
-        if (v.lcState == LaneChangeState::Changing &&
+        if (v.crossing() &&
             v.targetLane >= 0 &&
             v.targetLane < laneCount() &&
             v.targetLane != v.lane) {
@@ -216,6 +217,7 @@ int Road::addVehicleWithId(int id, int lane, double x, double v, double desiredS
     if (id >= nextId) nextId = id + 1;
 
     Vehicle veh(id, lane, x, v, desiredSpeed);
+    veh.y = lane * lanes[lane].width;
     vehicles.emplace(id, veh);
     lanes[lane].insertUnique(x, id);
     return id;
@@ -272,7 +274,7 @@ bool Road::verifyIndexConsistency(std::string* reason) const {
     // 4) 换道中的车应在目标车道另有影子条目
     for (const auto& kv : vehicles) {
         const Vehicle& v = kv.second;
-        if (v.lcState == LaneChangeState::Changing &&
+        if (v.crossing() &&
             v.targetLane >= 0 && v.targetLane < laneCount() &&
             v.targetLane != v.lane) {
             if (!lanes[v.targetLane].contains(v.id)) {

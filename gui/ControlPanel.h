@@ -1,6 +1,5 @@
 #pragma once
 #include <QWidget>
-#include <unordered_map>
 #include <vector>
 #include "Simulation.h"
 
@@ -67,6 +66,4 @@ private:
     QLabel* lblLC_ = nullptr;
     QLabel* lblAvgV_ = nullptr;
 
-    long laneChanges_ = 0;
-    std::unordered_map<int, bool> prevChanging_;
 };
